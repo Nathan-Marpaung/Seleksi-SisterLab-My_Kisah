@@ -1,0 +1,106 @@
+==== add (0x401196) ====
+add(long a1, long a2) {
+    return (a1 + a2);
+}
+
+==== factorial (0x40119e) ====
+factorial(long a1) {
+    int r_rdx;
+    int r_rax;
+
+    if (a1 <= 1) {
+        r_rdx = 1;
+    } else {
+        r_rax = 2;
+        r_rdx = 1;
+        while (true) {
+            r_rdx = (r_rdx * r_rax);
+            r_rax = (r_rax + 1);
+            if (!(r_rax != (a1 + 1))) break;
+        }
+    }
+    r_rax = r_rdx;
+    return r_rax;
+}
+
+==== fib (0x4011c8) ====
+fib(long a1) {
+    int r_rax;
+
+    r_rax = a1;
+    if (a1 <= 1) {
+        return r_rax;
+    } else {
+        auto t1 = fib((a1 - 1));
+        auto t2 = fib((a1 - 2));
+        r_rax = (t2 + t1);
+        return r_rax;
+    }
+    return r_rax;
+}
+
+==== sum_array (0x4011f8) ====
+sum_array(long a1, long a2) {
+    int r_rdx;
+    long r_rax;
+
+    if (a2 <= 0) {
+        r_rdx = 0;
+    } else {
+        r_rax = a1;
+        r_rdx = 0;
+        while (true) {
+            r_rdx = (r_rdx + *(int*)(r_rax));
+            r_rax = (r_rax + 4);
+            if (!(r_rax != (a1 + a2*4))) break;
+        }
+    }
+    r_rax = r_rdx;
+    return r_rax;
+}
+
+==== classify (0x401224) ====
+classify(long a1) {
+    int r_rax;
+
+    r_rax = 0xffffffff;
+    if (!(a1 < 0)) {
+        r_rax = (a1 != 0 ? 1 : 0);
+    }
+    return r_rax;
+}
+
+==== main (0x401238) ====
+main() {
+    int r_rax;
+    int var_50;
+    int var_4c;
+    int var_48;
+    int var_44;
+    int var_40;
+
+    auto t1 = add(5, 7);
+    auto t2 = factorial(6);
+    auto t3 = fib(10);
+    var_50 = 1;
+    var_4c = 2;
+    var_48 = 3;
+    var_44 = 4;
+    var_40 = 5;
+    auto t4 = sum_array(&var_50, 5);
+    auto t5 = std::operator<< <std::char_traits<char> >(&data_404040, "sum=");
+    auto t6 = std::basic_ostream<char, std::char_traits<char> >::operator<<(t5, t1);
+    auto t7 = std::operator<< <std::char_traits<char> >(t6, " fact=");
+    auto t8 = std::basic_ostream<char, std::char_traits<char> >::operator<<(t7, t2);
+    auto t9 = std::operator<< <std::char_traits<char> >(t8, " fib=");
+    auto t10 = std::basic_ostream<char, std::char_traits<char> >::operator<<(t9, t3);
+    auto t11 = std::operator<< <std::char_traits<char> >(t10, " total=");
+    auto t12 = std::basic_ostream<char, std::char_traits<char> >::operator<<(t11, t4);
+    auto t13 = std::basic_ostream<char, std::char_traits<char> >::operator<<(t12, *(long*)0x403fd0 /* data_403fd0 */);
+    auto t14 = std::operator<< <std::char_traits<char> >(&data_404040, "classify(-3)=");
+    auto t15 = classify(0xfffffffd);
+    auto t16 = std::basic_ostream<char, std::char_traits<char> >::operator<<(t14, t15);
+    auto t17 = std::basic_ostream<char, std::char_traits<char> >::operator<<(t16, *(long*)0x403fd0 /* data_403fd0 */);
+    r_rax = 0;
+    return r_rax;
+}

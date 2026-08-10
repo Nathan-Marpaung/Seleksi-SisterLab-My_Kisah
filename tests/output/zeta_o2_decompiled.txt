@@ -1,0 +1,121 @@
+==== main (0x4010b0) ====
+main() {
+    int r_rax;
+    long var_50;
+    int var_40;
+
+    auto t1 = add(5, 7);
+    auto t2 = factorial(6);
+    auto t3 = fib(10);
+    var_40 = 5;
+    var_50 = *(int*)0x402030 /* data_402030 */;
+    auto t4 = sum_array(&var_50, 5);
+    auto t5 = std::operator<< <std::char_traits<char> >(&data_404040, "sum=");
+    auto t6 = std::basic_ostream<char, std::char_traits<char> >::operator<<(t5, t1);
+    auto t7 = std::operator<< <std::char_traits<char> >(t6, " fact=");
+    auto t8 = std::basic_ostream<char, std::char_traits<char> >::operator<<(t7, t2);
+    auto t9 = std::operator<< <std::char_traits<char> >(t8, " fib=");
+    auto t10 = std::basic_ostream<char, std::char_traits<char> >::operator<<(t9, t3);
+    auto t11 = std::operator<< <std::char_traits<char> >(t10, " total=");
+    auto t12 = std::basic_ostream<char, std::char_traits<char> >::operator<<(t11, t4);
+    auto t13 = std::basic_ostream<char, std::char_traits<char> >::operator<<(t12, *(long*)0x403fd0 /* data_403fd0 */);
+    auto t14 = std::operator<< <std::char_traits<char> >(&data_404040, "classify(-3)=");
+    auto t15 = classify(0xfffffffd);
+    auto t16 = std::basic_ostream<char, std::char_traits<char> >::operator<<(t14, t15);
+    auto t17 = std::basic_ostream<char, std::char_traits<char> >::operator<<(t16, *(long*)0x403fd0 /* data_403fd0 */);
+    r_rax = 0;
+    return r_rax;
+}
+
+==== add (0x4012f0) ====
+add(long a1, long a2) {
+    return (a1 + a2);
+}
+
+==== factorial (0x401300) ====
+factorial(long a1) {
+    int r_rdx;
+    int r_rax;
+    int r_rcx;
+
+    if (a1 <= 1) {
+        r_rdx = 1;
+        r_rax = r_rdx;
+        return r_rax;
+    } else {
+        r_rax = 2;
+        r_rdx = 1;
+        if ((a1 & 1) != 0) {
+        L_401330:
+            while (true) {
+                r_rdx = (r_rdx * r_rax);
+                r_rcx = (r_rax + 1);
+                r_rax = (r_rax + 2);
+                r_rdx = (r_rdx * r_rcx);
+                if (!(r_rax != (a1 + 1))) break;
+            }
+        } else {
+            r_rax = 3;
+            r_rdx = 2;
+            if (!(r_rax == (a1 + 1))) {
+                goto L_401330;
+            }
+        }
+        r_rax = r_rdx;
+        return r_rax;
+    }
+    return r_rax;
+}
+
+==== fib (0x401350) ====
+fib(long a1) {
+    int r_rax;
+    int r_r12;
+    int r_rbx;
+    int r_r13;
+    long r_rdi;
+
+    r_rax = a1;
+    r_r12 = a1;
+    if (!(a1 <= 1)) {
+        r_rbx = a1;
+        r_r13 = 0;
+        r_rdi = a1;
+        while (true) {
+            r_rdi = (r_rbx - 1);
+            r_rbx = (r_rbx - 2);
+            auto t1 = fib(r_rdi);
+            r_r13 = (r_r13 + t1);
+            if (!(r_rbx > 1)) break;
+        }
+        r_r12 = (r_r12 & 1);
+        r_rax = (r_r12 + r_r13);
+    }
+    return r_rax;
+}
+
+==== sum_array (0x4013a0) ====
+sum_array(long a1, long a2) {
+    int r_rax;
+    long r_rdi;
+
+    if (a2 <= 0) {
+        r_rax = 0;
+        return r_rax;
+    } else {
+        r_rax = 0;
+        r_rdi = a1;
+        while (true) {
+            r_rax = (r_rax + *(int*)(r_rdi));
+            r_rdi = (r_rdi + 4);
+            if (!(r_rdi != (a1 + a2*4))) break;
+        }
+        return r_rax;
+    }
+    return r_rax;
+}
+
+==== classify (0x4013d0) ====
+classify(long a1) {
+    return (a1 < 0 ? 0xffffffff : (a1 != 0 ? 1 : 0));
+}

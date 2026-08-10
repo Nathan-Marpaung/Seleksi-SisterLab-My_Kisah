@@ -1,0 +1,143 @@
+==== day_name_len (0x4011b6) ====
+day_name_len(long a1) {
+    int r_rax;
+
+    if (a1 > 6) {
+    L_4011ea:
+        r_rax = 0xffffffff;
+        return r_rax;
+    } else {
+        switch (a1) {
+            case 0: goto L_4011d2;
+            case 1: goto L_4011d2;
+            case 2: goto L_4011f0;
+            case 3: goto L_4011d8;
+            case 4: goto L_4011de;
+            case 5: goto L_4011d2;
+            case 6: goto L_4011e4;
+            default: goto L_4011ea;
+        }
+    L_4011d2:
+        r_rax = 6;
+        return r_rax;
+    L_4011d8:
+        r_rax = 9;
+        return r_rax;
+    L_4011de:
+        r_rax = 8;
+        return r_rax;
+    L_4011e4:
+        r_rax = 8;
+        return r_rax;
+    L_4011f0:
+        r_rax = 7;
+        return r_rax;
+    }
+    return r_rax;
+}
+
+==== gcd (0x4011f6) ====
+gcd(long a1, long a2) {
+    long r_rax;
+    long r_rcx;
+    long r_rsi;
+    long r_rdx;
+
+    r_rax = a1;
+    if (a2 == 0) {
+        r_rcx = a1;
+    } else {
+        r_rsi = a2;
+        while (true) {
+            r_rcx = r_rsi;
+            r_rdx = (r_rax % r_rsi);
+            r_rax = (r_rax / r_rsi);
+            r_rsi = r_rdx;
+            r_rax = r_rcx;
+            if (!(r_rdx != 0)) break;
+        }
+    }
+    r_rax = r_rcx;
+    return r_rax;
+}
+
+==== count_set_bits (0x40121e) ====
+count_set_bits(long a1) {
+    int r_rax;
+    long r_rdi;
+    int r_rdx;
+
+    if (a1 == 0) {
+        r_rax = 0;
+        return r_rax;
+    } else {
+        r_rax = 0;
+        r_rdi = a1;
+        while (true) {
+            r_rdx = r_rdi;
+            r_rdx = (r_rdx & 1);
+            r_rax = (r_rax + r_rdx);
+            r_rdi = (r_rdi >> 1);
+            if (!(r_rdi != 0)) break;
+        }
+        return r_rax;
+    }
+    return r_rax;
+}
+
+==== string_len (0x40123d) ====
+string_len(long a1) {
+    int r_rax;
+    int r_rdx;
+
+    if (*(int8_t*)(a1) == 0) {
+        r_rax = 0;
+        return r_rax;
+    } else {
+        r_rdx = 1;
+        while (true) {
+            r_rax = r_rdx;
+            r_rdx = (r_rdx + 1);
+            if (!(*(int8_t*)(a1 + r_rdx - 1) != 0)) break;
+        }
+        return r_rax;
+    }
+    return r_rax;
+}
+
+==== main (0x401260) ====
+main() {
+    int r_rax;
+    int var_30;
+    int var_2c;
+
+    var_30 = 0xfffffffd;
+    var_2c = 4;
+    auto t1 = std::operator<< <std::char_traits<char> >(&data_404040, "manhattan=");
+    auto t2 = Point::manhattan(&var_30);
+    auto t3 = std::basic_ostream<char, std::char_traits<char> >::operator<<(t1, t2);
+    auto t4 = std::basic_ostream<char, std::char_traits<char> >::operator<<(t3, *(long*)0x403fd0 /* data_403fd0 */);
+    auto t5 = std::operator<< <std::char_traits<char> >(&data_404040, "day_name_len(3)=");
+    auto t6 = day_name_len(3);
+    auto t7 = std::basic_ostream<char, std::char_traits<char> >::operator<<(t5, t6);
+    auto t8 = std::basic_ostream<char, std::char_traits<char> >::operator<<(t7, *(long*)0x403fd0 /* data_403fd0 */);
+    auto t9 = std::operator<< <std::char_traits<char> >(&data_404040, "gcd(48,18)=");
+    auto t10 = gcd(0x30, 0x12);
+    auto t11 = std::basic_ostream<char, std::char_traits<char> >::operator<<(t9, t10);
+    auto t12 = std::basic_ostream<char, std::char_traits<char> >::operator<<(t11, *(long*)0x403fd0 /* data_403fd0 */);
+    auto t13 = std::operator<< <std::char_traits<char> >(&data_404040, "bits(0b10110)=");
+    auto t14 = count_set_bits(0x16);
+    auto t15 = std::basic_ostream<char, std::char_traits<char> >::operator<<(t13, t14);
+    auto t16 = std::basic_ostream<char, std::char_traits<char> >::operator<<(t15, *(long*)0x403fd0 /* data_403fd0 */);
+    auto t17 = std::operator<< <std::char_traits<char> >(&data_404040, "strlen=");
+    auto t18 = string_len("hello world");
+    auto t19 = std::basic_ostream<char, std::char_traits<char> >::operator<<(t17, t18);
+    auto t20 = std::basic_ostream<char, std::char_traits<char> >::operator<<(t19, *(long*)0x403fd0 /* data_403fd0 */);
+    r_rax = 0;
+    return r_rax;
+}
+
+==== Point::manhattan (0x4013bc) ====
+Point::manhattan(long a1) {
+    return (((-*(int*)(a1)) < 0 ? *(int*)(a1) : (-*(int*)(a1))) + ((-*(int*)(a1 + 4)) < 0 ? *(int*)(a1 + 4) : (-*(int*)(a1 + 4))));
+}

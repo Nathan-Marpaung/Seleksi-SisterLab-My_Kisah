@@ -1,0 +1,216 @@
+==== main (0x1100) ====
+main() {
+    int r_rax;
+    int var_20;
+    int var_40;
+    int var_30;
+    int var_70;
+    int var_80;
+    int var_60;
+    int var_50;
+
+    var_20 = 9;
+    var_40 = *(int*)0x2030 /* data_2030 */;
+    var_30 = *(int*)0x2040 /* data_2040 */;
+    auto t1 = std::operator<< <std::char_traits<char> >(&data_4040, "trace=");
+    auto t2 = matrix_trace(&var_40, 3);
+    auto t3 = std::basic_ostream<char, std::char_traits<char> >::operator<<(t1, t2);
+    auto t4 = std::basic_ostream<char, std::char_traits<char> >::operator<<(t3, *(long*)0x3fd8 /* data_3fd8 */);
+    var_70 = 0x32;
+    var_80 = "
+";
+    auto t5 = std::operator<< <std::char_traits<char> >(&data_4040, "find=");
+    auto t6 = find_first(&var_80, 5, 0x1e);
+    auto t7 = std::basic_ostream<char, std::char_traits<char> >::operator<<(t5, t6);
+    auto t8 = std::basic_ostream<char, std::char_traits<char> >::operator<<(t7, *(long*)0x3fd8 /* data_3fd8 */);
+    auto t9 = std::operator<< <std::char_traits<char> >(&data_4040, "many=");
+    auto t10 = many(1, 2, 3, 4, 5, 6);
+    auto t11 = std::basic_ostream<char, std::char_traits<char> >::operator<<(t9, t10);
+    auto t12 = std::basic_ostream<char, std::char_traits<char> >::operator<<(t11, *(long*)0x3fd8 /* data_3fd8 */);
+    var_60 = *(int*)0x2060 /* data_2060 */;
+    var_50 = *(int*)0x2070 /* data_2070 */;
+    auto t13 = std::operator<< <std::char_traits<char> >(&data_4040, "avg=");
+    auto t14 = average(&var_60, 4);
+    auto t15 = std::basic_ostream<char, std::char_traits<char> >::operator<<(t13, 4);
+    auto t16 = std::basic_ostream<char, std::char_traits<char> >::operator<<(t15, *(long*)0x3fd8 /* data_3fd8 */);
+    auto t17 = std::operator<< <std::char_traits<char> >(&data_4040, "hash=");
+    auto t18 = hash_str("hello");
+    auto t19 = std::basic_ostream<char, std::char_traits<char> >::operator<<(t17, t18);
+    auto t20 = std::basic_ostream<char, std::char_traits<char> >::operator<<(t19, *(long*)0x3fd8 /* data_3fd8 */);
+    auto t21 = std::operator<< <std::char_traits<char> >(&data_4040, "range=");
+    auto t22 = in_range(5, 1, 10);
+    auto t23 = std::basic_ostream<char, std::char_traits<char> >::operator<<(t21, t22);
+    auto t24 = std::basic_ostream<char, std::char_traits<char> >::operator<<(t23, *(long*)0x3fd8 /* data_3fd8 */);
+    r_rax = 0;
+    return r_rax;
+}
+
+==== matrix_trace (0x13f0) ====
+matrix_trace(long a1, long a2) {
+    int r_r9;
+    int r_rax;
+    int r_r10;
+    int r_rdx;
+    int r_r8;
+    int r_rcx;
+
+    if (a2 <= 0) {
+        r_r9 = 0;
+        r_rax = r_r9;
+        return r_rax;
+    } else {
+        r_r10 = 0;
+        r_rdx = 0;
+        r_r9 = 0;
+    L_1400:
+        while (true) {
+            r_r8 = (r_rdx + r_r10);
+            r_rax = 0;
+            r_rcx = (r_rdx + 1);
+        L_1410:
+            while (true) {
+                if (!(r_rdx == r_rax)) break;
+                r_r9 = (r_r9 + a1[r_r8]);
+                r_rax = r_rcx;
+                if (!(a2 != r_rcx)) { goto L_143a; }
+            }
+            r_rax = (r_rax + 1);
+            if (a2 != r_rax) {
+                goto L_1410;
+            } else {
+                r_rdx = r_rcx;
+                r_r10 = (r_r10 + a2);
+                if (!(a2 != r_rcx)) { goto L_1424; }
+                goto L_1400;
+            }
+            goto L_1424;
+        }
+    }
+L_143a:
+    r_rdx = r_rcx;
+    r_r10 = (r_r10 + a2);
+    if (a2 != r_rcx) {
+        goto L_1400;
+    }
+L_1424:
+    r_rax = r_r9;
+    return r_rax;
+}
+
+==== find_first (0x1450) ====
+find_first(long a1, long a2, long a3) {
+    int r_rax;
+
+    r_rax = 0;
+    while (true) {
+        if (!(a1[r_rax] != a3)) break;
+        r_rax = (r_rax + 1);
+        if (a2 <= r_rax) { goto L_1470; }
+    }
+    return r_rax;
+L_1470:
+    r_rax = 0xffffffff;
+    return r_rax;
+}
+
+==== many (0x1480) ====
+many(long a1, long a2, long a3, long a4, long a5, long a6, int arg_10, int arg_18) {
+    return (((((((a1 + a2*2) + (a3 + a3*2)) + a4*4) + (a5 + a5*4)) + (a6 + a6*2)*2) + ((arg_10*8) - arg_10)) + arg_18*8);
+}
+
+==== average (0x14c0) ====
+average(long a1, long a2) {
+    double r_xmm1;
+    double r_xmm0;
+    int r_rax;
+
+    if (a2 <= 0) {
+        r_xmm0 = 0;
+        r_xmm1 = (double)(a2);
+        r_xmm0 = (r_xmm0 / r_xmm1);
+        return r_xmm0;
+    } else {
+        if (a2 == 1) {
+            r_rax = 0;
+            r_xmm0 = 0;
+        L_14fd:
+            r_xmm0 = (r_xmm0 + a1[r_rax]);
+        } else {
+            r_rax = a1;
+            r_xmm0 = 0;
+            while (true) {
+                r_xmm0 = (r_xmm0 + *(double*)(r_rax));
+                r_rax = (r_rax + 0x10);
+                r_xmm0 = (r_xmm0 + *(double*)(r_rax - 8));
+                if (!((((a2 >> 1) << 4) + a1) != r_rax)) break;
+            }
+            r_rax = a2;
+            r_rax = (r_rax & 0xfffffffe);
+            if (!((a2 & 1) == 0)) {
+                goto L_14fd;
+            }
+        }
+        r_xmm1 = (double)(a2);
+        r_xmm0 = (r_xmm0 / r_xmm1);
+        return r_xmm0;
+    }
+    return r_xmm0;
+}
+
+==== hash_str (0x1540) ====
+hash_str(long a1) {
+    int r_rax;
+    int r_rdx;
+    long r_rdi;
+
+    r_rax = *(int8_t*)(a1);
+    if (r_rax == 0) {
+        r_rax = 0x1fae3;
+        return r_rax;
+    } else {
+        r_rdx = 0x811c9dc5;
+        r_rdi = a1;
+        while (true) {
+            r_rdi = (r_rdi + 1);
+            r_rdx = (r_rdx ^ r_rax);
+            r_rax = *(int8_t*)(r_rdi);
+            r_rdx = (r_rdx * 0x1000193);
+            if (!(r_rax != 0)) break;
+        }
+        r_rax = r_rdx;
+        r_rax = (r_rax - ((r_rdx * 0xc6f4545) >> 0x20));
+        r_rax = (r_rax >> 1);
+        r_rax = (r_rax + ((r_rdx * 0xc6f4545) >> 0x20));
+        r_rax = (r_rax >> 0x13);
+        r_rax = r_rdx;
+        r_rax = (r_rax - (r_rax * 0xf4243));
+        return r_rax;
+    }
+    return r_rax;
+}
+
+==== in_range (0x15a0) ====
+in_range(long a1, long a2, long a3) {
+    int r_rax;
+
+    if (a1 < a2) {
+    L_15b8:
+        r_rax = 0xffffffff;
+        if (a1 < a2) {
+        L_15b1:
+            return r_rax;
+        } else {
+            r_rax = ((a3 + 0x64) < a1 ? 1 : 0);
+            r_rax = (-r_rax);
+            return r_rax;
+        }
+    } else {
+        r_rax = 1;
+        if (a1 > a3) {
+            goto L_15b8;
+        } else {
+            goto L_15b1;
+        }
+    }
+    return r_rax;
+}

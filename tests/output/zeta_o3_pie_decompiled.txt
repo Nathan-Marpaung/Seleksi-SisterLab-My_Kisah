@@ -1,0 +1,160 @@
+==== main (0x10c0) ====
+main() {
+    int r_rax;
+    long var_50;
+    int var_40;
+
+    auto t1 = add(5, 7);
+    auto t2 = factorial(6);
+    auto t3 = fib(10);
+    var_40 = 5;
+    var_50 = *(int*)0x2030 /* data_2030 */;
+    auto t4 = sum_array(&var_50, 5);
+    auto t5 = std::operator<< <std::char_traits<char> >(&data_4040, "sum=");
+    auto t6 = std::basic_ostream<char, std::char_traits<char> >::operator<<(t5, t1);
+    auto t7 = std::operator<< <std::char_traits<char> >(t6, " fact=");
+    auto t8 = std::basic_ostream<char, std::char_traits<char> >::operator<<(t7, t2);
+    auto t9 = std::operator<< <std::char_traits<char> >(t8, " fib=");
+    auto t10 = std::basic_ostream<char, std::char_traits<char> >::operator<<(t9, t3);
+    auto t11 = std::operator<< <std::char_traits<char> >(t10, " total=");
+    auto t12 = std::basic_ostream<char, std::char_traits<char> >::operator<<(t11, t4);
+    auto t13 = std::basic_ostream<char, std::char_traits<char> >::operator<<(t12, *(long*)0x3fd8 /* data_3fd8 */);
+    auto t14 = std::operator<< <std::char_traits<char> >(&data_4040, "classify(-3)=");
+    auto t15 = classify(0xfffffffd);
+    auto t16 = std::basic_ostream<char, std::char_traits<char> >::operator<<(t14, t15);
+    auto t17 = std::basic_ostream<char, std::char_traits<char> >::operator<<(t16, *(long*)0x3fd8 /* data_3fd8 */);
+    r_rax = 0;
+    return r_rax;
+}
+
+==== add (0x1300) ====
+add(long a1, long a2) {
+    return (a1 + a2);
+}
+
+==== factorial (0x1310) ====
+factorial(long a1) {
+    int r_rdx;
+    int r_rax;
+    int r_rcx;
+
+    if (a1 <= 1) {
+        r_rdx = 1;
+        r_rax = r_rdx;
+        return r_rax;
+    } else {
+        r_rax = 2;
+        r_rdx = 1;
+        if ((a1 & 1) != 0) {
+        L_1340:
+            while (true) {
+                r_rdx = (r_rdx * r_rax);
+                r_rcx = (r_rax + 1);
+                r_rax = (r_rax + 2);
+                r_rdx = (r_rdx * r_rcx);
+                if (!(r_rax != (a1 + 1))) break;
+            }
+        } else {
+            r_rax = 3;
+            r_rdx = 2;
+            if (!(r_rax == (a1 + 1))) {
+                goto L_1340;
+            }
+        }
+        r_rax = r_rdx;
+        return r_rax;
+    }
+    return r_rax;
+}
+
+==== fib (0x1360) ====
+fib(long a1) {
+    int r_rax;
+    int r_r12;
+    int r_rbx;
+    int r_r13;
+    long r_rdi;
+
+    r_rax = a1;
+    r_r12 = a1;
+    if (!(a1 <= 1)) {
+        r_rbx = a1;
+        r_r13 = 0;
+        r_rdi = a1;
+        while (true) {
+            r_rdi = (r_rbx - 1);
+            r_rbx = (r_rbx - 2);
+            auto t1 = fib(r_rdi);
+            r_r13 = (r_r13 + t1);
+            if (!(r_rbx > 1)) break;
+        }
+        r_r12 = (r_r12 & 1);
+        r_rax = (r_r12 + r_r13);
+    }
+    return r_rax;
+}
+
+==== sum_array (0x13b0) ====
+sum_array(long a1, long a2) {
+    int r_rax;
+    int r_rdx;
+    double r_xmm0;
+    double r_xmm2;
+
+    if (a2 <= 0) {
+        r_rax = 0;
+    L_144a:
+        return r_rax;
+    } else {
+        r_rax = (a2 - 1);
+        if (r_rax <= 2) {
+            r_rdx = 0;
+            r_rax = 0;
+        L_141a:
+            r_rax = (r_rax + a1[r_rdx]);
+            if (a2 <= (r_rdx + 1)) {
+                goto L_144a;
+            } else {
+                r_rdx = (r_rdx + 2);
+                r_rax = (r_rax + *(int*)(a1 + (r_rdx*4) + 4));
+                if (a2 <= r_rdx) {
+                    goto L_144a;
+                } else {
+                    r_rax = (r_rax + *(int*)(a1 + (r_rdx*4) + 8));
+                    return r_rax;
+                }
+            }
+        } else {
+            r_rdx = a2;
+            r_rax = a1;
+            r_xmm0 = 0;
+            r_rdx = (r_rdx >> 2);
+            r_rdx = (r_rdx << 4);
+            r_rdx = (r_rdx + a1);
+            while (true) {
+                r_xmm2 = *(int*)(r_rax);
+                r_rax = (r_rax + 0x10);
+                r_xmm0 = simd_+(r_xmm0, r_xmm2);
+                if (!(r_rax != r_rdx)) break;
+            }
+            r_rdx = a2;
+            /* psrldq xmm1, 8 (unhandled) */
+            r_rdx = (r_rdx & 0xfffffffc);
+            r_xmm0 = simd_+(r_xmm0, r_xmm0);
+            /* psrldq xmm1, 4 (unhandled) */
+            r_xmm0 = simd_+(r_xmm0, r_xmm0);
+            r_rax = r_xmm0;
+            if ((a2 & 3) == 0) {
+                return r_rax;
+            } else {
+                goto L_141a;
+            }
+        }
+    }
+    return r_rax;
+}
+
+==== classify (0x1460) ====
+classify(long a1) {
+    return (a1 < 0 ? 0xffffffff : (a1 != 0 ? 1 : 0));
+}
