@@ -1,492 +1,580 @@
 # Zeta Decompiler
 
-A from-scratch GUI decompiler for x86-64 System V ELF binaries produced by
-`g++` at `-O1` (baseline requirement) as well as `-O2`/`-O3` and PIE
-binaries (bonus). Written in Python + PySide6 (Qt6), using Capstone only
-as an **instruction decoder** — every piece of control-flow recovery,
-basic-block/CFG construction, loop/if structuring, expression building,
-call-graph construction, jump-table (switch) recovery and pseudo-C++
-code generation is hand-written for this project.
+Decompiler ELF x86-64 (System V) lengkap dengan GUI, ditulis dari nol dengan
+Python + PySide6 (Qt6). Target utamanya adalah binary hasil `g++ -O1` sesuai
+soal, tetapi binary `-O2`, `-O3`, dan PIE juga sudah didukung sebagai bagian
+dari bonus.
+
+Capstone dipakai **hanya sebagai instruction decoder**. Semua bagian yang
+membuat sebuah decompiler jadi decompiler, yaitu pemulihan control flow,
+pembentukan basic block dan CFG, structuring loop dan if/else, rekonstruksi
+ekspresi, pemulihan jump table (switch), pembentukan call graph, sampai
+pembuatan kode pseudo-C++, semuanya ditulis sendiri untuk proyek ini.
 
 ```
 g++ zeta.cpp -O1 -fno-inline -fno-omit-frame-pointer -no-pie -o zeta
 python -m decompiler.main zeta
 ```
 
-## Contents
+## Daftar isi
 
-- [How it works](#how-it-works)
-- [Why this approach (strategy notes)](#why-this-approach-strategy-notes)
-- [Build & run guide](#build--run-guide)
-- [Using the GUI](#using-the-gui)
-- [Bonus features](#bonus-features)
-- [Test cases & results](#test-cases--results)
-- [Known limitations](#known-limitations)
-- [Project layout](#project-layout)
+- [Cara kerja decompiler](#cara-kerja-decompiler)
+- [Strategi implementasi](#strategi-implementasi)
+- [Panduan build dan menjalankan](#panduan-build-dan-menjalankan)
+- [Cara memakai GUI](#cara-memakai-gui)
+- [Fitur bonus](#fitur-bonus)
+- [Test case dan hasilnya](#test-case-dan-hasilnya)
+- [Batasan yang diketahui](#batasan-yang-diketahui)
+- [Struktur proyek](#struktur-proyek)
 
-## How it works
+## Cara kerja decompiler
 
-The pipeline lives entirely in `decompiler/core/` and is independent of
-the GUI, so it can also be driven from a plain Python script (see the
-snippets under [Test cases](#test-cases--results)).
+Seluruh pipeline ada di `decompiler/core/` dan sama sekali tidak bergantung
+pada GUI, jadi bisa juga dipanggil dari skrip Python biasa.
 
 ```
-ELF file
-   │  elf_loader.py   (pyelftools)
-   ▼
-ElfImage            sections, function symbol table, demangled names,
-                     PLT-stub → imported-symbol map, .rodata string reader
-   │  disassembler.py (Capstone, decode-only)
-   ▼
-list[Insn]           one entry per machine instruction: address, raw
-                     bytes/opcode, mnemonic, operands, capstone detail
-   │  cfg.py
-   ▼
-FunctionCFG          leader-based basic-block partitioning + successor/
-                     predecessor edges; jumps that leave the function's
-                     own byte range are recognized as tail calls
-   │  callgraph.py                      │  decompiler.py
-   ▼                                    ▼
-CallGraph (networkx.DiGraph)     DecompiledFunction (pseudo-C++ text
-  every `call`/tail-call edge,   with a per-line source-address map)
-  resolved to a user function,
-  a PLT/libc import, or marked
-  indirect
+File ELF
+   |  elf_loader.py   (pyelftools)
+   v
+ElfImage            daftar section, tabel simbol fungsi, nama yang sudah
+                    di-demangle, peta stub PLT ke nama impor, pembaca
+                    string di .rodata
+   |  disassembler.py (Capstone, decode saja)
+   v
+list[Insn]          satu entri per instruksi mesin: alamat, byte opcode,
+                    mnemonic, operand, detail dari Capstone
+   |  cfg.py
+   v
+FunctionCFG         partisi basic block berbasis leader, plus edge
+                    successor/predecessor. Lompatan yang keluar dari
+                    rentang byte fungsi dikenali sebagai tail call
+   |  callgraph.py                    |  decompiler.py
+   v                                  v
+CallGraph (networkx.DiGraph)     DecompiledFunction (teks pseudo-C++
+  semua edge call dan tail call,  plus peta alamat sumber per baris)
+  di-resolve ke fungsi user,
+  impor PLT/libc, atau ditandai
+  sebagai indirect
 ```
 
-### 1. ELF loading (`core/elf_loader.py`)
+### 1. Membaca file ELF (`core/elf_loader.py`)
 
-`pyelftools` parses the section table and `.symtab`/`.dynsym`. Every
-`STT_FUNC` symbol with `st_shndx != SHN_UNDEF` becomes a `FunctionInfo`
-(address, byte size, section, demangled display name via `c++filt`).
-PLT stubs are matched to their imported symbol by walking `.rela.plt`
-against `.dynsym`, so a `call` into `.plt.sec` can be shown as
-`std::operator<<@plt` instead of a bare address. A small helper,
-`read_cstring`, is used later to recognize `lea reg, [rip+off]` /
-`mov reg, [rip+off]` operands that point at a NUL-terminated printable
-string in `.rodata` and render it as a string literal.
+`pyelftools` membaca tabel section dan `.symtab` (atau `.dynsym` kalau
+`.symtab` tidak ada). Setiap simbol `STT_FUNC` yang terdefinisi (bukan
+`SHN_UNDEF`) berubah jadi satu `FunctionInfo` berisi alamat, ukuran byte,
+nama section, dan nama tampil yang sudah di-demangle lewat `c++filt`.
 
-Every address used throughout the tool is the **link-time virtual
-address** stored in the ELF (what `readelf`/`objdump` show). For a PIE
-binary that is an address relative to the module's load base; the
-decompiler never needs to know the real runtime load address because
-it only performs static analysis, so PIE support falls out for free —
-`function_at`, `.rela.plt` resolution and RIP-relative computations
-all operate purely in file-relative address space.
+Stub PLT dipasangkan ke simbol impornya dengan menyusuri `.rela.plt` dan
+mencocokkannya ke `.dynsym`. Berkat itu, sebuah `call` ke `.plt.sec` bisa
+ditampilkan sebagai `std::operator<<@plt`, bukan sekadar alamat mentah.
+Ada juga helper kecil `read_cstring` yang nanti dipakai untuk mengenali
+operand `lea reg, [rip+off]` yang menunjuk ke string ber-NUL di `.rodata`,
+lalu merendernya sebagai literal string di output.
+
+Satu keputusan penting di lapisan ini: **semua alamat di seluruh tool adalah
+alamat virtual link-time**, yaitu angka yang sama dengan yang ditampilkan
+`readelf` atau `objdump`. Untuk binary PIE, angka itu relatif terhadap load
+base modul. Karena analisisnya murni statis, decompiler tidak pernah butuh
+tahu load base yang sebenarnya, sehingga dukungan PIE datang gratis:
+`function_at`, resolusi `.rela.plt`, dan perhitungan RIP-relative semuanya
+bekerja di ruang alamat relatif-file.
 
 ### 2. Disassembly (`core/disassembler.py`)
 
-A thin wrapper around Capstone (`CS_ARCH_X86`, `CS_MODE_64`, Intel
-syntax, `detail=True`). Capstone is used **only** to decode bytes into
-`(mnemonic, operands, opcode bytes, instruction groups)` — it has no
-notion of functions, control flow, or C. `Insn.opcode_hex` is exactly
-what the "opcode" column in the GUI's Disassembly tab shows.
+Pembungkus tipis di atas Capstone (`CS_ARCH_X86`, `CS_MODE_64`, sintaks
+Intel, `detail=True`). Capstone dipakai murni untuk mengubah byte menjadi
+`(mnemonic, operand, byte opcode, grup instruksi)`. Ia tidak tahu apa itu
+fungsi, control flow, atau C.
 
-### 3. CFG construction (`core/cfg.py`)
+Tiap instruksi dibungkus dalam `Insn` yang menambahkan properti turunan yang
+dipakai di mana-mana: `is_call`, `is_jump`, `is_cond_jump`, `is_ret`,
+`branch_target()`, dan `bare_mnemonic` (versi mnemonic tanpa prefiks CET
+seperti `notrack`, supaya deteksi `jmp` tidak meleset). `Insn.opcode_hex`
+persis isi kolom "opcode" di tab Disassembly.
 
-Standard leader-based basic-block partitioning:
+Kalau simbol fungsi punya ukuran nol (sering terjadi pada binary yang
+di-strip sebagian), `_guess_size` mendekode linear sampai ketemu `ret` atau
+`hlt` untuk menebak batas fungsi.
 
-- the function's first instruction is a leader,
-- the target of any intra-function jump is a leader,
-- the instruction right after a (conditional) jump or a `ret` is a
-  leader.
+### 3. Pembentukan CFG (`core/cfg.py`)
 
-Blocks are then wired into successor/predecessor edges. A jump whose
-target address falls **outside** the function's own byte range is
-recorded as a *tail call* rather than a normal edge (`-O2`/`-O3`
-routinely turn a trailing `call f; ret` into `jmp f`).
+Partisi basic block berbasis leader, cara standar dari buku teks:
 
-`Decompiler.strip_canary_edges` runs once per function right after CFG
-construction: if a two-way block's "taken" successor's only content is
-a call to `__stack_chk_fail`, that edge is deleted. Combined with
-`_detect_hidden` (which also hides the `mov reg, fs:0x28` / compare
-instructions), GCC's stack-protector scaffolding disappears completely
-from the reconstructed source instead of showing up as a bogus
-`if (canary_corrupted) { ... }` branch.
+- instruksi pertama fungsi adalah leader,
+- target dari setiap lompatan intra-fungsi adalah leader,
+- instruksi tepat setelah lompatan (bersyarat maupun tidak) atau setelah
+  `ret` adalah leader.
 
-### 4. Structuring (`core/decompiler.py`, class `_Emitter`)
+Setelah dipotong, blok disambungkan menjadi edge successor dan predecessor.
+Untuk `jcc`, urutannya selalu target dulu baru fallthrough. Urutan ini yang
+nantinya menentukan warna panah hijau dan merah di flow chart.
 
-This is the core "decompiler" logic:
+Lompatan yang targetnya berada **di luar** rentang byte fungsi tidak dicatat
+sebagai edge biasa, melainkan sebagai *tail call*. Ini penting karena `-O2`
+dan `-O3` rutin mengubah `call f; ret` di akhir fungsi menjadi `jmp f`.
 
-1. **Post-dominators** are computed with `networkx.immediate_dominators`
-   on the *reverse* CFG rooted at a synthetic `EXIT` node (edges from
-   every `ret`/tail-call block to `EXIT`). For a two-way branch, its
-   immediate post-dominator is the nearest point both arms are
-   guaranteed to reach — i.e. the natural `if`/`if-else` merge point.
-2. **Natural loops** are found the textbook way: an edge `u → v` is a
-   back edge iff `v` dominates `u` (dominance computed on the forward
-   CFG); the loop body is every node that can reach `u` without
-   passing through `v` again.
-3. `emit_region(addr, stop, indent, loop_ctx)` walks the CFG and turns
-   it into text:
-   - a block with one successor is just appended (no braces needed),
-   - a **loop header** becomes `while (true) { ...; if (!cond) break; }`
-     (this naturally reproduces GCC's `-O1` "rotated"/do-while loop
-     shape — see `factorial`/`sum_array` below),
-   - a two-way branch becomes `if (cond) { A } else { B }` (or a
-     single-armed `if` when one side already *is* the merge point),
-     bounded by the post-dominator computed in step 1,
-   - inside a loop, a branch to the loop's single fallthrough
-     successor becomes `break;`. A loop with **more than one** exit
-     target (what a `do/while` containing a `return` compiles to) emits
-     `goto` for the secondary exits and queues those blocks to be
-     emitted after the body — a bare `break` there would mean the block
-     it actually lands on is never emitted and its code disappears
-     from the reconstruction entirely,
-   - a `jmp reg` that matches GCC's canonical PIC jump-table dispatch
-     (see [switch recovery](#switch--jump-table-recovery)) becomes a
-     real `switch`/`case`,
-   - anything that doesn't fit a structured shape (the CFG this
-     algorithm targets is the "reducible, no raw `goto` in the
-     original source" shape `-O1`/`-O2`/`-O3` without obfuscation
-     reliably produces) falls back to an explicit `goto Lxxx;` with a
-     matching label — this is a safety net, not the common case: it
-     guarantees the tool **never crashes or drops code**, it just
-     occasionally reads less elegantly.
+`call` sengaja tidak memotong blok, karena kontrol selalu kembali ke
+instruksi berikutnya.
 
-### 5. Expression / statement translation (`_BlockTranslator`)
+`Decompiler.strip_canary_edges` jalan sekali per fungsi tepat setelah CFG
+selesai dibangun: kalau successor "taken" dari sebuah blok dua-arah isinya
+cuma panggilan ke `__stack_chk_fail`, edge itu dihapus. Digabung dengan
+`_detect_hidden` (yang juga menyembunyikan instruksi `mov reg, fs:0x28` dan
+pembandingnya), seluruh scaffolding stack protector milik GCC hilang bersih
+dari hasil rekonstruksi, bukan muncul sebagai cabang palsu
+`if (canary_rusak) { ... }`.
 
-Each instruction is translated with a small `mnemonic → handler` table
-(`mov`, arithmetic/logic ops, `lea`, `movzx`/`movsx`, `cmp`/`test`,
-`setcc`, `cmovcc`, `idiv`/`div`, SSE scalar and a few common packed
-ops, `call`). Two ideas make `-O1` output readable instead of a
-1:1 instruction dump:
+### 4. Structuring (`core/decompiler.py`, kelas `_Emitter`)
 
-- **Register values are symbolic expressions, not instructions.**
-  `mov eax, edi` doesn't print a line — it just records
-  `reg_state['rax'] = 'a1'`. Reading `eax` later substitutes that
-  expression. A value only becomes a printed statement once it has a
-  *visible effect*: a memory store, a call, or a `return`. This is
-  exactly what collapses `mov eax, edi` / `cmp edi, 1` / `jle` into
-  `if (a1 <= 1)` and `return a1;` instead of three lines of register
-  shuffling.
-- **Registers that can't be folded are materialized into real
-  variables** (`_Emitter._compute_force_families`). Folding is only
-  valid when a value has exactly one reaching definition at every
-  read, and two situations break that: a family defined in *more than
-  one basic block* (after a merge, a read could see either definition
-  — the phi-node case) and a family defined *anywhere inside a loop*
-  (the value is carried across iterations). Exactly those families
-  become `r_rax`-style locals whose every write prints as a statement;
-  everything else stays folded, so ordinary straight-line code remains
-  readable. Getting this wrong is not cosmetic — before it was in
-  place, `-O2` `factorial` returned a peeled loop constant instead of
-  its accumulator.
-- **All locals are declared in a block at the top of the function**,
-  Hex-Rays style, rather than at their first assignment. A register or
-  stack slot first written inside an `if` arm or a loop body is very
-  often still live after that block, so declaring it in place would
-  emit out-of-scope references.
-- Stack slots (`[rbp-N]`) are named `var_N`; positive offsets above the
-  return address are incoming **stack arguments** (`arg_10`, ... — the
-  7th parameter onward under System V) and are appended to the
-  recovered parameter list instead of being declared as locals.
-- `cmp`/`test` don't print anything either; they set a "pending
-  comparison" that the *next* `jcc`/`setcc`/`cmovcc` renders as a real
-  C comparison (`a1 <= 1`, `a1 != 0`, ...), with the correct
-  signed/unsigned/sign-flag operator per condition code.
-  Crucially, **arithmetic instructions also set that pending
-  comparison** to their own result: `and edi, 1; jne` means "is the
-  low bit set", not "reuse whatever `cmp` came earlier", so ignoring
-  the flags an `and`/`shr`/`sub` writes silently produces a
-  plausible-looking but wrong condition.
-- **Dead stores are removed afterwards** by a conservative pass that
-  only deletes `x = <expr>;` when `x` is provably overwritten before
-  any read along a straight-line run (scanning stops at any brace,
-  label or jump, and side-effecting right-hand sides are never
-  touched). This cleans up the scratch writes materialization exposes,
-  such as the `xor eax, eax` GCC emits before a call.
-- Function arguments are recovered with a tiny liveness scan
-  (`_FuncCtx.infer_arity`): for a call to a function defined in the
-  same binary, we disassemble the callee once and check which of the
-  System-V argument registers (`rdi,rsi,rdx,rcx,r8,r9`, in order) are
-  *read before being written* — the count of those (with no gaps) is
-  the guessed arity, and the call site's currently-known values for
-  those registers become the printed argument list. Reads and writes
-  come from Capstone's `regs_access()` so that **implicit** operands
-  count (`cqo`/`idiv` write `rdx` without naming it; missing that
-  invents a phantom extra argument), the `xor r, r` zeroing idiom is
-  excluded from "reads", and a `call` marks every caller-saved
-  register as written rather than stopping the scan — stopping at the
-  first `call`/`ret` would miss the arguments of any function starting
-  with an early-exit test, which is the norm at `-O2`/`-O3`.
-- The **return register** follows the ABI: `rax` for integers and
-  pointers, `xmm0` for `float`/`double`. Which one a function uses is
-  decided by whichever it defines last, since a `double`-returning
-  function still churns `rax` for its pointer bookkeeping.
-- Call results are never folded away (calls have side effects) — they
-  print as `auto tN = callee(args);`, and `tN` then substitutes at
-  every later read of `rax` the same way any other register would.
+Ini inti logika decompiler-nya.
 
-### 6. Switch / jump-table recovery
+1. **Post-dominator** dihitung dengan `networkx.immediate_dominators` di atas
+   CFG yang **dibalik**, berakar pada node `EXIT` sintetis (setiap blok yang
+   berakhir `ret` atau tail call diberi edge ke `EXIT`). Untuk sebuah cabang
+   dua-arah, immediate post-dominator-nya adalah titik terdekat yang pasti
+   dicapai kedua lengan cabang, alias titik merge alami sebuah `if` atau
+   `if-else`.
+2. **Loop natural** dicari dengan cara klasik: edge `u -> v` adalah back edge
+   kalau `v` mendominasi `u` (dominance dihitung di CFG arah maju). Badan
+   loop adalah semua node yang bisa mencapai `u` tanpa melewati `v` lagi.
+3. `emit_region(addr, stop, indent, loop_ctx)` menyusuri CFG dan mengubahnya
+   jadi teks:
+   - blok dengan satu successor langsung ditempel apa adanya, tanpa kurung
+     kurawal,
+   - **header loop** jadi `while (true) { ...; if (!cond) break; }`. Bentuk
+     ini bukan pilihan estetika, tapi memang bentuk literal loop "rotated"
+     hasil `-O1` GCC, di mana tesnya secara fisik ada di bawah,
+   - cabang dua-arah jadi `if (cond) { A } else { B }`, atau `if` satu lengan
+     kalau salah satu sisinya memang sudah titik merge. Batas emisinya adalah
+     post-dominator dari langkah 1,
+   - di dalam loop, cabang menuju successor fallthrough tunggal jadi
+     `break;`. Loop dengan **lebih dari satu** target keluar (bentuk yang
+     dihasilkan `do/while` yang mengandung `return`) memakai `goto` untuk
+     exit sekundernya, dan blok tujuannya diantrikan untuk diemisikan setelah
+     badan loop. Kalau dipaksa `break` polos, blok yang sebenarnya dituju
+     tidak pernah ikut diemisikan dan kodenya hilang diam-diam dari hasil
+     rekonstruksi,
+   - `jmp reg` yang cocok dengan pola dispatch jump table khas GCC jadi
+     `switch`/`case` sungguhan (lihat bagian berikutnya),
+   - apa pun yang tidak muat ke bentuk terstruktur akan jatuh ke
+     `goto Lxxx;` beserta labelnya. Ini jaring pengaman, bukan jalur normal:
+     tujuannya memastikan tool **tidak pernah crash dan tidak pernah membuang
+     kode**, hanya kadang hasilnya kurang enak dibaca.
 
-`-O1`/`-O2` GCC turns a `switch` with a dense range of cases into a
-position-independent indirect jump:
+Karena label baru diketahui setelah `goto` pertama muncul, `decompile`
+menjalankan dua pass. Pass pertama mengumpulkan `goto_targets`, pass kedua
+merender ulang dengan label yang sudah lengkap.
+
+### 5. Terjemahan ekspresi dan statement (`_BlockTranslator`)
+
+Tiap instruksi diterjemahkan lewat tabel `mnemonic -> handler` (`mov`,
+operasi aritmetika dan logika, `lea`, `movzx`/`movsx`, `cmp`/`test`, `setcc`,
+`cmovcc`, `idiv`/`div`, SSE skalar dan beberapa operasi packed yang umum,
+serta `call`). Ada beberapa ide yang membuat hasil `-O1` terbaca sebagai kode,
+bukan sebagai dump instruksi satu-satu.
+
+- **Nilai register adalah ekspresi simbolik, bukan instruksi.**
+  `mov eax, edi` tidak mencetak baris apa pun. Ia cuma mencatat
+  `reg_state['rax'] = 'a1'`. Pembacaan `eax` berikutnya akan mensubstitusi
+  ekspresi itu. Sebuah nilai baru dicetak jadi statement kalau punya efek
+  yang terlihat, yaitu penyimpanan ke memori, pemanggilan fungsi, atau
+  `return`. Inilah yang meringkas `mov eax, edi` + `cmp edi, 1` + `jle`
+  menjadi `if (a1 <= 1)` dan `return a1;`, bukan tiga baris pemindahan
+  register.
+- **Register yang tidak boleh dilipat dimaterialisasi jadi variabel asli**
+  (`_Emitter._compute_force_families`). Pelipatan hanya sah kalau sebuah
+  nilai punya tepat satu definisi yang mencapai setiap pembacaannya, dan ada
+  dua situasi yang merusaknya: keluarga register yang didefinisikan di
+  **lebih dari satu basic block** (setelah merge, sebuah pembacaan bisa
+  melihat definisi yang mana saja, ini kasus phi node) dan keluarga register
+  yang didefinisikan **di dalam loop** (nilainya dibawa antar iterasi). Tepat
+  keluarga-keluarga itu yang jadi variabel lokal bergaya `r_rax`, dan setiap
+  penulisannya dicetak jadi statement. Sisanya tetap dilipat, jadi kode lurus
+  biasa tetap ringkas. Ini bukan soal kosmetik: sebelum aturan ini ada,
+  `factorial` versi `-O2` mengembalikan konstanta hasil peeling loop, bukan
+  akumulatornya.
+- **Semua variabel lokal dideklarasikan di blok atas fungsi**, gaya Hex-Rays,
+  bukan di titik penugasan pertamanya. Register atau slot stack yang pertama
+  kali ditulis di dalam lengan `if` atau badan loop sangat sering masih hidup
+  setelah blok itu selesai, jadi mendeklarasikannya di tempat justru
+  menghasilkan referensi ke variabel yang sudah keluar scope.
+- Slot stack (`[rbp-N]`) dinamai `var_N`. Offset positif di atas return
+  address adalah **argumen yang dikirim lewat stack** (`arg_10` dan
+  seterusnya, yaitu parameter ke-7 dan setelahnya di System V), jadi mereka
+  ditambahkan ke daftar parameter fungsi, bukan dideklarasikan sebagai lokal.
+- `cmp` dan `test` juga tidak mencetak apa pun. Keduanya hanya menyetel
+  "pending comparison" yang akan dirender oleh `jcc`, `setcc`, atau `cmovcc`
+  berikutnya menjadi perbandingan C sungguhan (`a1 <= 1`, `a1 != 0`, dan
+  seterusnya), lengkap dengan operator signed/unsigned/sign-flag yang sesuai
+  kode kondisinya. Yang penting, **instruksi aritmetika juga menyetel pending
+  comparison itu** ke hasilnya sendiri: `and edi, 1; jne` artinya "apakah bit
+  terendah menyala", bukan "pakai lagi `cmp` yang tadi". Mengabaikan flag
+  yang ditulis `and`, `shr`, atau `sub` akan menghasilkan kondisi yang
+  kelihatan masuk akal tapi salah.
+- **Dead store dibersihkan di akhir** oleh pass yang sengaja dibuat
+  konservatif. Sebuah `x = <ekspresi>;` hanya dihapus kalau `x` terbukti
+  ditimpa sebelum dibaca lagi di sepanjang jalur lurus. Pemindaian berhenti
+  di setiap kurung kurawal, label, atau lompatan, dan sisi kanan yang
+  mengandung pemanggilan fungsi tidak pernah disentuh. Pass ini merapikan
+  penulisan scratch yang tersingkap oleh materialisasi, misalnya
+  `xor eax, eax` yang GCC pasang sebelum sebuah call.
+- **Argumen fungsi dipulihkan lewat pemindaian liveness kecil**
+  (`_FuncCtx.infer_arity`). Untuk panggilan ke fungsi yang terdefinisi di
+  binary yang sama, calleenya di-disassemble sekali, lalu dicek register
+  argumen System V mana saja (`rdi, rsi, rdx, rcx, r8, r9`, berurutan) yang
+  *dibaca sebelum ditulis*. Jumlahnya (tanpa lubang di tengah) jadi tebakan
+  arity, dan nilai yang saat itu diketahui di register tersebut jadi daftar
+  argumen yang dicetak. Data baca/tulis diambil dari `regs_access()` milik
+  Capstone supaya operand **implisit** ikut terhitung (`cqo` dan `idiv`
+  menulis `rdx` tanpa menyebutnya, kalau itu terlewat maka akan muncul
+  argumen ketiga hantu). Idiom `xor r, r` dikecualikan dari "pembacaan", dan
+  sebuah `call` menandai semua register caller-saved sebagai sudah ditulis
+  alih-alih menghentikan pemindaian. Kalau pemindaian dihentikan di `call`
+  atau `ret` pertama, argumen fungsi yang diawali tes early-exit akan
+  terlewat, dan bentuk itu justru normal di `-O2` dan `-O3`.
+- **Register nilai balik** mengikuti ABI: `rax` untuk integer dan pointer,
+  `xmm0` untuk `float` dan `double`. Yang dipakai ditentukan dari mana yang
+  terakhir didefinisikan, karena fungsi yang mengembalikan `double` tetap
+  mengaduk-aduk `rax` untuk urusan pointer.
+- **Hasil call tidak pernah dilipat** karena call punya efek samping. Ia
+  dicetak sebagai `auto tN = callee(args);`, lalu `tN` yang mensubstitusi
+  setiap pembacaan `rax` berikutnya, sama seperti register lain.
+
+Semua nama register disatukan dulu ke "keluarga" oleh `core/regs.py`, jadi
+`eax`, `ax`, dan `al` semuanya dianggap menulis ke keluarga `rax`. Register
+byte-tinggi (`ah`, `bh`, `ch`, `dh`) sengaja **tidak** dipetakan ke induknya,
+karena mereka mengalias bit 8 sampai 15, bukan byte terendah. Kalau dipaksa
+dipetakan, nilai `rax` yang dilacak akan rusak diam-diam.
+
+### 6. Pemulihan switch dan jump table
+
+GCC `-O1` dan `-O2` mengubah `switch` dengan rentang case yang rapat menjadi
+lompatan tak langsung yang position-independent:
 
 ```asm
-cmp   edi, 6            ; bounds check
+cmp   edi, 6            ; pengecekan batas
 ja    <default>
-lea   rdx, [rip+off]    ; rdx = jump-table base
-movsxd rax, [rdx+rdi*4] ; rax = table[case] (a signed 32-bit delta)
-add   rax, rdx          ; rax = table_base + delta = case target
+lea   rdx, [rip+off]    ; rdx = alamat basis tabel
+movsxd rax, [rdx+rdi*4] ; rax = tabel[case], delta 32-bit bertanda
+add   rax, rdx          ; rax = basis + delta = alamat case
 notrack jmp rax
 ```
 
-`Decompiler._detect_switches` pattern-matches exactly this shape
-(walking backwards from the indirect `jmp` for the `add` → the
-`movsxd`/`mov` load → the `lea`, then looking at the block's
-predecessor for the bounds `cmp` + conditional jump that supplies the
-case count and the default target), resolves the table by reading
-`N+1` signed 32-bit entries directly out of the loaded `.rodata`
-bytes, and emits a real `switch (a1) { case 0: goto L_..; ... }` with
-labels placed at each case body — see `day_name_len` in the
-[test results](#test-cases--results) below. Nothing about basic-block
-discovery has to change for this: GCC always closes every switch case
-with a `ret`/`jmp`, and the leader-based CFG builder already creates a
-separate block per case as a side effect of "the instruction after a
-`ret` is a leader" — jump-table recovery only has to *add the missing
-edges* the indirect jump couldn't express.
+`Decompiler._detect_switches` mencocokkan bentuk ini secara persis. Ia
+berjalan mundur dari `jmp` tak langsung untuk menemukan `add`, lalu instruksi
+muat `movsxd`/`mov`, lalu `lea`. Setelah itu ia melihat blok predecessor
+untuk mencari `cmp` batas beserta lompatan bersyaratnya, yang memberi jumlah
+case dan alamat default. Tabelnya dibaca langsung dari byte `.rodata` yang
+sudah dimuat, `N+1` entri 32-bit bertanda, lalu hasilnya diemisikan sebagai
+`switch (a1) { case 0: goto L_..; ... }` dengan label di badan tiap case.
 
-Only this canonical shape is recognized; anything else (a sparse
-switch lowered to an `if`/`else if` chain, a `-O3`-only jump-table
-variant, etc.) simply falls through to the generic indirect-jump
-handling, which is safe (no crash) but incomplete for that one
-function.
+Menariknya, penemuan basic block tidak perlu diubah sama sekali untuk ini.
+GCC selalu menutup tiap case dengan `ret` atau `jmp`, dan aturan "instruksi
+setelah `ret` adalah leader" sudah otomatis membuat satu blok terpisah per
+case. Jadi pemulihan jump table hanya perlu **menambahkan edge yang hilang**,
+yang memang tidak bisa diekspresikan oleh lompatan tak langsung.
 
-## Why this approach (strategy notes)
+Hanya bentuk kanonik ini yang dikenali. Bentuk lain (switch jarang yang
+diturunkan jadi rantai `if`/`else if`, atau varian tabel lain) akan jatuh ke
+penanganan indirect jump generik, yang aman (tidak crash) tapi tidak lengkap
+untuk fungsi tersebut.
 
-- **Capstone for decoding, nothing else.** Writing a full x86-64
-  decoder by hand was considered and rejected: even restricted to
-  `-O1`, GCC output already spans the full general-purpose integer
-  instruction set plus a fair amount of scalar/packed SSE, and a
-  buggy decoder would silently corrupt every downstream stage. Using
-  a mature decoder and spending the implementation budget on the
-  actually-interesting part of a decompiler — CFG recovery,
-  structuring, and expression reconstruction — was the better
-  trade-off for "make an actual decompiler" than "make a byte parser".
-- **String-based expressions, not a typed AST.** A textbook
-  decompiler builds a typed intermediate representation and a real
-  expression AST with a pretty-printer. Given the assignment's own
-  bar ("doesn't need to be identical, a reasonable reconstruction of
-  control flow and the main operations is enough"), a lighter design
-  — expressions are plain Python strings built bottom-up with a
-  register/stack-slot symbol table — reaches that bar in far less code
-  and is much easier to keep correct under time pressure, at the cost
-  of not being able to do real type inference (everything defaults to
-  `long`/`int`/`auto`).
-- **Dominator/post-dominator structuring over a full "no-goto"
-  algorithm (e.g. a complete Relooper/interval analysis).** `-O1`
-  through `-O3` without obfuscation reliably produce *reducible* CFGs
-  (no hand-written `goto` spaghetti in the source), so a
-  dominance-based recursive structuring is sufficient for the large
-  majority of shapes and is a fraction of the implementation size of
-  a fully general control-flow structurer. The `goto`-with-label
-  fallback exists specifically so that the rare shape this algorithm
-  doesn't handle perfectly degrades to "still correct, less pretty"
-  instead of "wrong" or "crashes".
-- **Copy-propagation guarded by a multi-definition test, instead of
-  full SSA.** A proper SSA construction with real phi nodes would
-  model every merge precisely, but is a substantial project on its
-  own. The chosen middle ground gets the same *correctness* guarantee
-  far more cheaply: fold a register into an expression only when it
-  has a single definition site and is not loop-carried, and otherwise
-  fall back to a plain local variable that every definition assigns to.
-  A variable assigned on both arms of a branch *is* the phi node —
-  C's own assignment semantics do the merging — so the output stays
-  correct without the machinery, at the cost of being more verbose
-  than a real SSA-based decompiler would be in those spots.
-- **PySide6/Qt for the GUI.** Native widgets, a real (if basic) 2D
-  scene graph (`QGraphicsView`/`QGraphicsScene`) for the zoomable call
-  graph without pulling in an external graph-drawing dependency, and
-  one dependency that also ships a usable dark theme baseline.
-- **Keystone + direct byte-splice for patching**, rather than trying
-  to re-link or shift the rest of the file: this matches how "binary
-  patching" tools conventionally work (IDA/Ghidra "patch bytes"), is
-  simple to reason about, and keeps every other function's addresses
-  stable.
+## Strategi implementasi
 
-## Build & run guide
+Bagian ini menjelaskan alasan di balik pilihan desain, termasuk hal-hal yang
+sempat dipertimbangkan lalu ditolak.
 
-### Requirements
+### Capstone hanya untuk decoding, sisanya ditulis sendiri
 
-- Python 3.11+ (developed/tested on 3.13, Windows).
-- A C++ toolchain to *produce* test binaries — the decompiler itself
-  only needs Python; `g++` is only required to compile the sample
-  programs in `tests/samples/`. On Windows, use WSL/Linux `g++` (a
-  MinGW `g++` on Windows produces PE binaries, not ELF).
+Menulis decoder x86-64 sendiri sempat dipertimbangkan, lalu ditolak. Bahkan
+dibatasi ke `-O1` saja, output GCC sudah memakai hampir seluruh set instruksi
+integer general-purpose plus cukup banyak SSE skalar dan packed. Decoder yang
+salah sedikit saja akan merusak semua tahap di belakangnya tanpa suara.
+Memakai decoder matang, lalu menghabiskan waktu implementasi di bagian yang
+benar-benar menarik dari sebuah decompiler (pemulihan CFG, structuring,
+rekonstruksi ekspresi) adalah pertukaran yang lebih tepat untuk tugas
+"membuat decompiler" dibanding "membuat parser byte".
+
+### Ekspresi berbasis string, bukan AST bertipe
+
+Decompiler buku teks membangun representasi antara yang bertipe plus AST
+ekspresi lengkap dengan pretty-printer. Mengingat standar yang diminta soal
+(tidak harus identik, cukup merepresentasikan control flow dan operasi utama
+secara wajar), desain yang lebih ringan dipilih: ekspresi adalah string
+Python biasa yang dirakit dari bawah ke atas dengan tabel simbol
+register/slot stack. Pendekatan ini mencapai standar tersebut dengan kode
+jauh lebih sedikit dan jauh lebih mudah dijaga kebenarannya, dengan
+konsekuensi tidak bisa melakukan inferensi tipe sungguhan (semuanya jatuh ke
+`long`, `int`, atau `auto`).
+
+### Structuring berbasis dominator, bukan algoritma bebas-goto penuh
+
+`-O1` sampai `-O3` tanpa obfuscation konsisten menghasilkan CFG yang
+*reducible*, karena tidak ada `goto` tulisan tangan di sumbernya. Karena itu
+structuring rekursif berbasis dominance sudah cukup untuk mayoritas bentuk,
+dan ukurannya cuma sebagian kecil dari structurer control-flow yang benar
+benar general seperti Relooper atau interval analysis penuh. Fallback
+`goto` berlabel sengaja ada supaya bentuk langka yang tidak tertangani
+dengan mulus tetap turun ke "benar tapi kurang cantik", bukan ke "salah" atau
+"crash".
+
+### Copy propagation berpagar uji multi-definisi, bukan SSA penuh
+
+Konstruksi SSA sungguhan dengan phi node akan memodelkan setiap merge secara
+presisi, tapi itu proyek tersendiri. Jalan tengah yang dipilih memberi
+jaminan *kebenaran* yang sama dengan biaya jauh lebih murah: lipat register ke
+dalam ekspresi hanya kalau ia punya satu titik definisi dan tidak dibawa
+lintas iterasi loop, selain itu turunkan jadi variabel lokal biasa yang
+ditulis oleh setiap definisi. Variabel yang ditugasi di kedua lengan cabang
+*adalah* phi node-nya, karena semantik assignment C sendiri yang melakukan
+merge. Hasilnya tetap benar tanpa mesin SSA, hanya lebih bertele-tele di
+titik-titik itu dibanding decompiler berbasis SSA.
+
+### PySide6/Qt untuk GUI
+
+Widget native, ada scene graph 2D sungguhan (`QGraphicsView` dan
+`QGraphicsScene`) untuk graph yang bisa di-zoom tanpa perlu menarik
+dependensi penggambar graph eksternal, dan cuma satu dependensi untuk seluruh
+kebutuhan antarmuka.
+
+### Layout graph ditulis sendiri
+
+Untuk tampilan graph ala IDA, opsi memakai Graphviz sempat ada, tapi itu
+menambah dependensi biner eksternal hanya demi satu tab. Layout berlapis gaya
+Sugiyama (pemutusan siklus, layering, pengurutan barycenter, penempatan
+koordinat, routing ortogonal) cukup sederhana untuk ditulis sendiri dalam
+satu file bebas-Qt, dan hasilnya bisa disetel supaya benar-benar mirip IDA,
+sesuatu yang sulit dicapai kalau menyerahkan tata letak ke pustaka luar.
+
+### Keystone plus penyisipan byte langsung untuk patching
+
+Alih-alih mencoba me-relink atau menggeser sisa file, patch ditulis langsung
+di tempat. Ini persis cara kerja fitur "patch bytes" di IDA dan Ghidra,
+sederhana untuk dinalar, dan menjaga alamat semua fungsi lain tetap stabil.
+Konsekuensinya, instruksi yang membesar ditolak, dan itu memang batas yang
+diterima secara umum untuk patching in-place.
+
+## Panduan build dan menjalankan
+
+### Kebutuhan
+
+- Python 3.11 ke atas (dikembangkan dan diuji di 3.13, Windows).
+- Toolchain C++ hanya diperlukan untuk **membuat** binary uji. Decompiler-nya
+  sendiri cuma butuh Python. Di Windows, pakai `g++` dari WSL atau Linux,
+  karena `g++` MinGW menghasilkan binary PE, bukan ELF.
 
 ```bash
 pip install -r requirements.txt
 ```
 
-`requirements.txt`:
+Isi `requirements.txt`:
 
 ```
-PySide6>=6.11        # GUI
-capstone>=5.0         # instruction decoder
-pyelftools>=0.31       # ELF section/symbol parsing
-lief>=0.15,<1.1         # available for lower-level ELF inspection
-keystone-engine>=0.9.2   # assembler, used by the live-patching feature
-networkx>=3.0             # dominators / post-dominators / call graph
+PySide6>=6.11             # GUI
+capstone>=5.0             # decoder instruksi
+pyelftools>=0.31          # parsing section dan simbol ELF
+lief>=0.15,<1.1           # tersedia untuk inspeksi ELF tingkat rendah
+keystone-engine>=0.9.2    # assembler, dipakai fitur live patching
+networkx>=3.0             # dominator, post-dominator, call graph
 ```
 
-`c++filt` (part of GNU binutils) is used if present on `PATH` to
-demangle C++ symbol names; if it's missing, mangled names are shown
-as-is (everything else keeps working).
+`c++filt` (bagian dari GNU binutils) dipakai kalau tersedia di `PATH` untuk
+mendemangle nama simbol C++. Kalau tidak ada, nama mangled ditampilkan apa
+adanya dan semua fitur lain tetap jalan.
 
-### Running the GUI
+### Menjalankan GUI
 
 ```bash
-python -m decompiler.main                 # then File -> Open Binary...
-python -m decompiler.main path/to/binary  # opens it immediately
+python -m decompiler.main                 # lalu File -> Open Binary...
+python -m decompiler.main path/ke/binary  # langsung membuka binary
 ```
 
-### Producing a test binary
+### Membuat binary uji
 
 ```bash
-g++ your_program.cpp -O1 -fno-inline -fno-omit-frame-pointer -no-pie -o your_program
-python -m decompiler.main your_program
+g++ program_anda.cpp -O1 -fno-inline -fno-omit-frame-pointer -no-pie -o program_anda
+python -m decompiler.main program_anda
 ```
 
-## Using the GUI
+## Cara memakai GUI
 
-- **Left panel** — every `FUNC` symbol in the binary, address-sorted,
-  library/CRT startup code marked `[lib]`. The search box at the top
-  filters the list live by substring (quick search).
-- **Pseudo-C++ tab** — the reconstructed function. Double-click any
-  call expression (`auto t1 = factorial(6);`) to jump straight to that
-  function's own reconstruction; clicking a line also highlights the
-  corresponding row in the Disassembly tab.
-- **Disassembly tab** — address / opcode bytes / mnemonic / operands
-  for every instruction in the selected function. `call`/`jmp` targets
-  are resolved and shown as a trailing comment; double-clicking such a
-  row jumps to that function the same way the pseudo-C++ view does.
-  Right-click any row for **Patch instruction...** (see below).
-- **Call Graph tab** — IDA-style graph window, switchable between the
-  whole-binary call graph and the current function's basic-block flow
-  chart, with zoom/pan, a "Graph overview" minimap and
-  click-to-navigate. See [Bonus features](#bonus-features).
+- **Panel kiri** berisi semua simbol `FUNC` di binary, terurut alamat, dengan
+  kode startup library atau CRT ditandai `[lib]`. Kotak pencarian di atasnya
+  memfilter daftar secara langsung berdasarkan substring.
+- **Tab Pseudo-C++** menampilkan fungsi hasil rekonstruksi. Klik ganda pada
+  ekspresi pemanggilan (`auto t1 = factorial(6);`) untuk melompat ke
+  rekonstruksi fungsi itu. Mengklik sebuah baris juga menyorot baris
+  disassembly yang bersesuaian.
+- **Tab Disassembly** menampilkan alamat, byte opcode, mnemonic, dan operand
+  untuk setiap instruksi di fungsi terpilih. Target `call` dan `jmp`
+  di-resolve dan ditampilkan sebagai komentar di belakang. Klik ganda pada
+  baris seperti itu akan melompat ke fungsi tujuannya. Klik kanan baris mana
+  pun untuk **Patch instruction...**.
+- **Tab Call Graph** adalah jendela graph bergaya IDA, bisa ditukar antara
+  call graph seluruh binary dan flow chart basic block fungsi yang sedang
+  dipilih, lengkap dengan zoom, pan, minimap "Graph overview", dan
+  klik untuk berpindah fungsi. Detailnya ada di [Fitur bonus](#fitur-bonus).
 
-## Bonus features
+## Fitur bonus
 
-### Call graph (2 pts)
+### Call graph (2 poin)
 
-The graph tab is modelled on IDA's graph window, and offers the two
-graphs IDA itself does — pick with the combo box in the tab's toolbar:
+Tab graph dibuat meniru jendela graph IDA, dan menyediakan dua graph yang
+juga disediakan IDA. Pilih lewat combo box di toolbar tab tersebut.
 
-- **Call graph (whole binary)** — one box per function.
-  `core/callgraph.py` builds a whole-binary `networkx.DiGraph`: every
-  `call` (and every recovered tail-call `jmp`) is resolved to either
-  another function in the binary, a PLT/libc import, or left as an
-  `<indirect>` node when the target is a register/memory operand (a
-  function pointer). Boxes are colour-coded green (user function),
-  yellow (imported/external) and grey (crt/library), each showing its
-  address and its in/out call counts.
-- **Flow chart (current function)** — the basic-block graph of the
-  selected function, i.e. *the graph in the bonus screenshot*: every
-  box holds that block's real disassembly (address / mnemonic /
-  operands columns), branch operands are symbolised the way IDA does
-  (`jle loc_1448`, `call factorial`), and edges use IDA's colours:
-  **green** = conditional branch taken, **red** = the not-taken
-  fallthrough, **blue** = unconditional jump or plain fallthrough,
-  **orange dashed** = tail call out of the function.
+**Call graph (seluruh binary).** Satu kotak per fungsi.
+`core/callgraph.py` membangun `networkx.DiGraph` untuk seluruh binary dengan
+cara menyusuri hasil disassembly setiap fungsi:
 
-Both are drawn with plain `QGraphicsView`/`QGraphicsScene` items — no
-external graph-drawing dependency. `gui/graph_layout.py` is a
-from-scratch Sugiyama-style layered layout: DFS cycle breaking (back
-edges are routed around the side, as in IDA), longest-path layering,
-dummy nodes for long edges plus barycenter sweeps to cut edge
-crossings, a median/priority pass for x-coordinates, and orthogonal
-edge routing with fanned-out attachment points on the box borders.
-Disconnected subgraphs are laid out independently and shelf-packed, so
-crt startup code does not stretch the whole canvas.
+- setiap `call` dengan operand immediate di-resolve jadi salah satu dari
+  fungsi lain di binary, impor PLT/libc, atau node eksternal `sub_xxx`,
+- `call` dengan operand register atau memori tidak bisa di-resolve secara
+  statis, jadi dicatat sebagai edge `<indirect>` (function pointer atau
+  panggilan vtable),
+- setiap blok yang punya `tail_call_target` menghasilkan edge tail call,
+  sehingga `jmp factorial` hasil optimasi tetap terlihat sebagai pemanggilan.
 
-Interaction also mirrors IDA: mouse-wheel zoom anchored under the
-cursor, click-drag panning, `+` / `-` / `0` / `F` (fit) keys and
-matching toolbar buttons, a draggable **Graph overview** minimap in
-the corner (click or drag it to jump anywhere in a large graph), tool
-tips with the full mangled name, and **click-to-navigate**: a single
-click on a call-graph node — or a double click on a flow-chart block
-that contains a call — fast-forwards the whole GUI (function list
-selection + Pseudo-C++ + Disassembly tabs) to that function. The
-current function/entry block is highlighted in orange. The layout only
-runs while the tab is visible, and re-selecting a function with the
-call graph already on screen just moves the highlight instead of
-re-laying out.
+Kotak diberi warna hijau untuk fungsi user, kuning untuk impor atau simbol
+eksternal, dan abu-abu untuk kode CRT atau library. Tiap kotak memuat alamat
+serta jumlah pemanggil dan pemanggilan keluar.
 
-### `-O2`/`-O3` and PIE (5 pts)
+**Flow chart (fungsi terpilih).** Ini graph yang ada di screenshot soal.
+Setiap kotak memuat disassembly asli blok itu dalam kolom alamat, mnemonic,
+dan operand. Operand percabangan disimbolkan seperti di IDA (`jle loc_1448`,
+`call factorial`), dan warna edge memakai konvensi IDA:
 
-No PIE-specific code exists anywhere in the tool — see
-["ELF loading"](#1-elf-loading-core_elf_loaderpy) above for why:
-everything operates in link-time/file-relative address space, so a
-PIE binary's small addresses (`0x1300` instead of `0x401300`) just
-work unmodified. `-O2`/`-O3` mainly stress two things beyond `-O1`:
-tail-call `jmp` (handled in `cfg.py`, see step 3 above),
-`cmov`/SSE scalar and packed instructions (handled with dedicated
-translator cases, including a `simd_+`/`simd_-` fallback notation for
-packed integer ops so vectorized reductions stay visible instead of
-silently vanishing), and denser jump-table switches (handled by the
-switch-recovery pass, which doesn't care what optimization level
-produced the pattern). Verified against `-O2 -no-pie` and
-`-O3` **PIE** (`g++ ... -O3 -fno-inline -fno-omit-frame-pointer -o zeta`,
-i.e. the exact bonus command from the spec) builds of every sample
-program — see [Test cases](#test-cases--results).
+| Warna | Arti |
+|---|---|
+| Hijau | cabang bersyarat yang diambil |
+| Merah | fallthrough yang tidak diambil |
+| Biru | lompatan tak bersyarat atau fallthrough biasa |
+| Oranye putus-putus | tail call keluar dari fungsi |
 
-### Live binary patching (3 pts)
+Keduanya digambar dengan item `QGraphicsView` dan `QGraphicsScene` biasa,
+tanpa dependensi penggambar graph eksternal. `gui/graph_layout.py` berisi
+layout berlapis gaya Sugiyama yang ditulis dari nol: pemutusan siklus dengan
+DFS (back edge dirutekan memutar di samping, seperti di IDA), layering
+longest-path, penyisipan dummy node untuk edge panjang plus sapuan barycenter
+untuk menekan persilangan garis, satu pass median/prioritas untuk koordinat
+x, dan routing edge ortogonal dengan titik sambung yang menyebar di tepi
+kotak. Subgraph yang terputus di-layout sendiri-sendiri lalu dikemas
+berbaris, supaya kode startup CRT tidak melebarkan seluruh kanvas.
 
-`core/patcher.py` assembles user-edited assembly text with Keystone at
-the target address. If the result fits in the original instruction's
-byte length it's applied **in place**: spliced into the in-memory
-`ElfImage` section bytes (every view re-reads from there, so the
-Pseudo-C++/Disassembly/Call-Graph tabs all reflect the change
-immediately — the call graph is fully rebuilt after every patch, so a
-patched `call` target moves the edge in real time) *and* written to
-the exact file offset on disk, so the `.exe`/ELF on disk is genuinely
-modified, not just the GUI's view of it. If the new encoding is
-shorter than the original, the remainder is padded with `nop`; if it's
-*longer*, the patch is rejected with an explanation (growing an
-instruction in place would require shifting every following
-instruction and relocations, which is out of scope for this tool —
-the same limitation IDA/Ghidra's "patch bytes" have).
+Interaksinya juga mengikuti IDA: zoom roda mouse yang berpusat di kursor,
+pan dengan klik-tahan-geser, tombol `+`, `-`, `0`, dan `F` (fit) beserta
+tombol toolbar yang setara, minimap **Graph overview** di pojok yang bisa
+diklik atau digeser untuk berpindah cepat di graph besar, tooltip berisi nama
+mangled lengkap, serta klik untuk navigasi. Satu klik pada node call graph,
+atau klik ganda pada blok flow chart yang mengandung `call`, akan memindahkan
+seluruh GUI (pilihan daftar fungsi, tab Pseudo-C++, tab Disassembly) ke
+fungsi tersebut. Fungsi atau blok entry yang sedang aktif disorot oranye.
 
-Reachable from the Disassembly tab: right-click any row →
-**Patch instruction...** → edit the Intel-syntax text → OK.
+Demi performa, layout hanya dihitung saat tab graph terlihat. Memilih fungsi
+lain ketika call graph sudah tampil hanya memindahkan sorotan, bukan
+menghitung ulang seluruh tata letak.
 
-## Test cases & results
+### Binary teroptimasi (`-O2`/`-O3`) dan PIE (5 poin)
 
-Three hand-written C++ programs are compiled at six different
-configurations and decompiled; full generated output for all of them
-lives under `tests/output/*.txt` (produced by the commands below, not
-hand-edited). Across all six binaries, **all 84 functions decompile
-without error**, every emitted `goto` has a matching label, every
-source line maps back to a real instruction address, and no user
-function leaks a raw machine-register name.
+**PIE ditangani dengan cara tidak menanganinya secara khusus sama sekali**,
+dan itu memang disengaja. Seperti dijelaskan di bagian pemuatan ELF, semua
+komponen bekerja di ruang alamat link-time atau relatif-file, sehingga alamat
+kecil milik binary PIE (`0x1300` alih-alih `0x401300`) langsung jalan tanpa
+perubahan apa pun. Yang benar-benar dibutuhkan adalah resolusi RIP-relative
+yang memang sudah eksak, yaitu `insn.addr + insn.size + disp`, dipakai baik
+untuk menemukan alamat tabel switch maupun untuk membaca literal string.
+`.plt.sec` (yang dipakai binary PIE modern) juga sudah didahulukan saat
+membangun peta PLT.
 
-| Source | Config | Notes |
+Yang memang butuh penanganan khusus justru datang dari optimasinya:
+
+| Pola khas `-O2`/`-O3` | Cara penanganan |
+|---|---|
+| `call f; ret` berubah jadi `jmp f` (tail call) | dikenali di `cfg.py` sebagai `tail_call_target`, dirender `return f(...)`, dan tetap muncul sebagai edge di call graph |
+| register dipakai ulang secara agresif | materialisasi keluarga register multi-definisi, lalu dibersihkan pass dead store |
+| argumen dibaca setelah tes early-exit atau setelah `call` | pemodelan register caller-saved di `infer_arity` supaya pemindaian aman melewati `call` |
+| `cmov` dan SSE skalar maupun packed (`movdqu`, `paddd`, `psrldq`) | punya case penerjemah tersendiri, termasuk notasi `simd_+` dan `simd_-` untuk operasi integer packed supaya reduksi tervektorisasi tetap kelihatan alirannya |
+| jump table yang lebih rapat | pemulihan switch mencocokkan pola, jadi tidak peduli level optimasi yang menghasilkannya |
+| flag disetel instruksi aritmetika, bukan oleh `cmp` | `_set_flags_from` menyimpan hasil instruksi itu sebagai pending comparison |
+| blok padding atau `nop` yatim tanpa predecessor | dianggap root terpisah oleh layout graph, tidak menyebabkan error |
+
+Diverifikasi terhadap build `-O2 -no-pie` dan `-O3` PIE
+(`g++ ... -O3 -fno-inline -fno-omit-frame-pointer -o zeta`, yaitu perintah
+bonus persis dari soal) untuk semua program sampel. Hasilnya ada di
+[Test case dan hasilnya](#test-case-dan-hasilnya).
+
+### Live binary patching (3 poin)
+
+`core/patcher.py` merakit teks assembly yang diedit pengguna memakai Keystone
+pada alamat instruksi yang bersangkutan. Alamat ini penting karena
+memengaruhi encoding untuk operand relatif.
+
+Alurnya:
+
+1. Kalau hasil rakitan **muat** di panjang byte instruksi asli, patch
+   diterapkan di tempat.
+2. Kalau hasilnya **lebih pendek**, sisanya diisi `nop` (`0x90`).
+3. Kalau hasilnya **lebih panjang**, patch ditolak dengan penjelasan.
+   Menumbuhkan instruksi di tempat berarti menggeser semua instruksi
+   berikutnya beserta relokasinya, dan itu di luar cakupan tool ini. Batasan
+   yang sama juga berlaku di fitur "patch bytes" milik IDA dan Ghidra.
+4. Alamat tujuan harus berada di section yang punya isi file. Section seperti
+   `.bss` ditolak, karena `sh_offset`-nya tidak menunjuk data sungguhan dan
+   menulis ke sana justru akan merusak bagian lain dari file.
+
+Byte hasil patch ditulis ke **dua tempat**: ke `Section.data` di dalam
+`ElfImage` yang ada di memori, dan ke offset file yang tepat
+(`sh_offset + (addr - sh_addr)`) di disk. Jadi ELF di disk benar-benar
+berubah, bukan cuma tampilan di GUI. Karena semua view membaca ulang dari
+`ElfImage`, tab Pseudo-C++, Disassembly, dan Call Graph langsung mencerminkan
+perubahan. Call graph dibangun ulang penuh setiap kali patch diterapkan,
+sehingga mem-patch target sebuah `call` akan memindahkan edge-nya saat itu
+juga.
+
+Setiap patch dicatat sebagai `PatchRecord` (alamat, byte lama, byte baru,
+teks assembly) di `Patcher.history` sebagai jejak audit.
+
+Cara mengaksesnya: dari tab Disassembly, klik kanan baris mana pun, pilih
+**Patch instruction...**, edit teksnya dalam sintaks Intel, lalu tekan OK.
+
+## Test case dan hasilnya
+
+Tiga program C++ ditulis tangan, lalu dikompilasi dalam enam konfigurasi
+berbeda dan didekompilasi. Output lengkap untuk semuanya ada di
+`tests/output/*.txt`, dihasilkan langsung oleh perintah di bawah, bukan hasil
+suntingan tangan.
+
+Dari keenam binary tersebut, **seluruh 84 fungsi berhasil didekompilasi tanpa
+error**, setiap `goto` yang diemisikan punya label pasangannya, setiap baris
+sumber bisa dipetakan balik ke alamat instruksi sungguhan, dan tidak ada satu
+pun fungsi user yang membocorkan nama register mesin mentah.
+
+| Sumber | Konfigurasi | Catatan |
 |---|---|---|
-| `tests/samples/zeta.cpp` | `-O1 -fno-inline -fno-omit-frame-pointer -no-pie` | baseline required config |
-| `tests/samples/zeta.cpp` | `-O2 -fno-inline -fno-omit-frame-pointer -no-pie` | bonus: optimized |
-| `tests/samples/zeta.cpp` | `-O3 -fno-inline -fno-omit-frame-pointer` (PIE) | bonus: optimized **and** PIE, exact spec command |
-| `tests/samples/theta.cpp` | `-O1 ... -no-pie` | switch statement, struct method, gcd, bit-count, C-string length |
-| `tests/samples/sigma.cpp` | `-O1 ... -no-pie` | stress test: nested loops, do/while, >6 args, floating point, unsigned, `&&`/`\|\|` |
-| `tests/samples/sigma.cpp` | `-O3 -fno-inline -fno-omit-frame-pointer` (PIE) | same stress test, optimized + PIE |
+| `tests/samples/zeta.cpp` | `-O1 -fno-inline -fno-omit-frame-pointer -no-pie` | konfigurasi wajib dari soal |
+| `tests/samples/zeta.cpp` | `-O2 -fno-inline -fno-omit-frame-pointer -no-pie` | bonus: teroptimasi |
+| `tests/samples/zeta.cpp` | `-O3 -fno-inline -fno-omit-frame-pointer` (PIE) | bonus: teroptimasi **dan** PIE, perintah persis dari soal |
+| `tests/samples/theta.cpp` | `-O1 ... -no-pie` | switch, method struct, gcd, hitung bit, panjang C-string |
+| `tests/samples/sigma.cpp` | `-O1 ... -no-pie` | uji berat: loop bersarang, do/while, argumen lebih dari 6, floating point, unsigned, `&&` dan `\|\|` |
+| `tests/samples/sigma.cpp` | `-O3 -fno-inline -fno-omit-frame-pointer` (PIE) | uji berat yang sama, teroptimasi plus PIE |
 
-`zeta.cpp` covers: a leaf function (`add`), a counting loop
-(`factorial`), recursion (`fib`), pointer/array indexing
-(`sum_array`), an if/else-if/else chain lowered to a branchless
-`setcc` (`classify`), and `main` driving `std::cout` chains (PLT/libc
-call recognition, string-literal recovery from `.rodata`).
-`theta.cpp` adds a `switch` (jump-table recovery), a struct member
-function, a `while`-based GCD, a bit-counting loop, and manual
-C-string length (pointer arithmetic).
-`sigma.cpp` is the adversarial one, written specifically to break the
-decompiler: nested loops, a `do/while` with an early `return` (a
-multi-exit loop), an 8-argument function (stack-passed arguments), a
-`double` accumulator (xmm registers and the `xmm0` return path),
-unsigned arithmetic with compiler-strength-reduced modulo, and
-short-circuit `&&`/`||`.
+Isi tiap program:
 
-Reproduce:
+- `zeta.cpp` mencakup fungsi daun (`add`), loop pencacah (`factorial`),
+  rekursi (`fib`), indexing pointer dan array (`sum_array`), rantai
+  if/else-if/else yang diturunkan jadi `setcc` tanpa cabang (`classify`), dan
+  `main` yang menjalankan rantai `std::cout` (pengenalan panggilan PLT/libc
+  dan pemulihan literal string dari `.rodata`).
+- `theta.cpp` menambahkan `switch` (pemulihan jump table), member function
+  sebuah struct, GCD berbasis `while`, loop penghitung bit, dan perhitungan
+  panjang C-string secara manual (aritmetika pointer).
+- `sigma.cpp` adalah yang paling menyiksa, ditulis khusus untuk mematahkan
+  decompiler: loop bersarang, `do/while` dengan `return` di tengah (loop
+  dengan banyak exit), fungsi berargumen delapan (argumen lewat stack),
+  akumulator `double` (register xmm dan jalur balik `xmm0`), aritmetika
+  unsigned dengan modulo yang dioptimasi jadi perkalian, serta `&&` dan `||`
+  yang short-circuit.
+
+Cara mereproduksi:
 
 ```bash
 g++ tests/samples/zeta.cpp  -O1 -fno-inline -fno-omit-frame-pointer -no-pie -o tests/samples/zeta
@@ -496,10 +584,12 @@ g++ tests/samples/theta.cpp -O1 -fno-inline -fno-omit-frame-pointer -no-pie -o t
 g++ tests/samples/sigma.cpp -O1 -fno-inline -fno-omit-frame-pointer -no-pie -o tests/samples/sigma
 g++ tests/samples/sigma.cpp -O3 -fno-inline -fno-omit-frame-pointer         -o tests/samples/sigma_o3_pie
 
-python -m decompiler.main tests/samples/zeta        # or any of the others
+python -m decompiler.main tests/samples/zeta        # atau binary lain
 ```
 
-### Sample: `find_first` — multi-exit `do/while` (`-O1`)
+### Hasil: `find_first`, do/while dengan banyak exit (`-O1`)
+
+Sumber asli:
 
 ```cpp
 int find_first(int* arr, int len, int needle) {
@@ -511,6 +601,8 @@ int find_first(int* arr, int len, int needle) {
     return -1;
 }
 ```
+
+Hasil dekompilasi:
 
 ```cpp
 find_first(long a1, long a2, long a3) {
@@ -530,10 +622,12 @@ L_401242:
 }
 ```
 
-Both exits are preserved: the found case returns the index, the
-exhausted case falls into `L_401242` and returns `-1`.
+Kedua jalur keluar terjaga: kasus ketemu mengembalikan indeks, kasus habis
+jatuh ke `L_401242` dan mengembalikan `-1`.
 
-### Sample: `average` — floating point (`-O1`)
+### Hasil: `average`, floating point (`-O1`)
+
+Sumber asli:
 
 ```cpp
 double average(double* xs, int n) {
@@ -542,6 +636,8 @@ double average(double* xs, int n) {
     return sum / (double)n;
 }
 ```
+
+Hasil dekompilasi:
 
 ```cpp
 average(long a1, long a2) {
@@ -564,15 +660,19 @@ average(long a1, long a2) {
 }
 ```
 
-The accumulator is correctly recovered in `xmm0` (typed `double`, not
-`long`), and the function returns `xmm0` rather than the `rax` it was
-also using as a loop cursor.
+Akumulatornya benar dipulihkan di `xmm0` dengan tipe `double`, bukan `long`,
+dan fungsi mengembalikan `xmm0`, bukan `rax` yang saat itu juga sedang
+dipakai sebagai kursor loop.
 
-### Sample: `many` — stack-passed arguments (`-O1`)
+### Hasil: `many`, argumen lewat stack (`-O1`)
+
+Sumber asli:
 
 ```cpp
 int many(int a, int b, int c, int d, int e, int f, int g, int h);
 ```
+
+Hasil dekompilasi:
 
 ```cpp
 many(long a1, long a2, long a3, long a4, long a5, long a6, int arg_10, int arg_18) {
@@ -581,13 +681,13 @@ many(long a1, long a2, long a3, long a4, long a5, long a6, int arg_10, int arg_1
 }
 ```
 
-The first six arguments come from registers, the 7th and 8th from the
-stack. GCC's strength reduction is visible and correct —
-`(a3 + a3*2)` is `c*3`, `((arg_10*8) - arg_10)` is `g*7`.
+Enam argumen pertama datang dari register, argumen ke-7 dan ke-8 dari stack.
+Strength reduction milik GCC terlihat jelas dan benar: `(a3 + a3*2)` adalah
+`c*3`, dan `((arg_10*8) - arg_10)` adalah `g*7`.
 
-### Sample: `factorial` (`-O1`, non-PIE)
+### Hasil: `factorial` (`-O1`, non-PIE)
 
-Original:
+Sumber asli:
 
 ```cpp
 int factorial(int n) {
@@ -599,7 +699,7 @@ int factorial(int n) {
 }
 ```
 
-Decompiled:
+Hasil dekompilasi:
 
 ```cpp
 factorial(long a1) {
@@ -622,16 +722,18 @@ factorial(long a1) {
 }
 ```
 
-`r_rdx` is the recovered `result` accumulator and `r_rax` is `i`. The
-`for` becomes a `while(true) { ...; if(!cond) break; }` because that
-is the literal shape GCC's `-O1` "rotated" loop compiles to (the test
-is physically at the bottom of the loop); this is exactly the "doesn't
-need to be identical, needs to represent control flow/main operations
-reasonably" bar from the assignment. Note that `r_rdx` is assigned on
-*both* arms of the `if` and read after the merge — that is the phi
-node, expressed as an ordinary variable assignment.
+`r_rdx` adalah akumulator `result` yang berhasil dipulihkan, dan `r_rax`
+adalah `i`. Loop `for` muncul sebagai `while(true) { ...; if(!cond) break; }`
+karena memang itu bentuk literal loop "rotated" hasil `-O1` GCC, di mana
+tesnya secara fisik ada di bawah. Ini persis standar "tidak harus identik,
+cukup merepresentasikan control flow dan operasi utama secara wajar" dari
+soal. Perhatikan juga bahwa `r_rdx` ditugasi di **kedua** lengan `if` lalu
+dibaca setelah merge. Itulah phi node-nya, yang di sini diekspresikan sebagai
+penugasan variabel biasa.
 
-### Sample: `day_name_len` — switch/jump-table recovery (`-O1`)
+### Hasil: `day_name_len`, pemulihan switch dan jump table (`-O1`)
+
+Sumber asli:
 
 ```cpp
 switch (day) {
@@ -641,7 +743,7 @@ switch (day) {
 }
 ```
 
-Decompiled (`tests/output/theta_decompiled.txt`):
+Hasil dekompilasi (`tests/output/theta_decompiled.txt`):
 
 ```cpp
 day_name_len(long a1) {
@@ -672,11 +774,12 @@ day_name_len(long a1) {
 }
 ```
 
-Every case value maps to the correct return value — this was verified
-against the actual jump table bytes read out of `.rodata`, not
-guessed.
+Setiap nilai case memetakan ke nilai balik yang benar. Ini diverifikasi
+terhadap byte jump table asli yang dibaca dari `.rodata`, bukan ditebak.
 
-### Sample: `classify` — branchless `if`/`else if`/`else` (`-O1`)
+### Hasil: `classify`, if/else-if/else tanpa cabang (`-O1`)
+
+Sumber asli:
 
 ```cpp
 int classify(int x) {
@@ -686,9 +789,10 @@ int classify(int x) {
 }
 ```
 
-GCC compiles this branchlessly (`test`+`setne`); it's included because
-it exercises `cmovcc`/`setcc`-based condition recovery rather than a
-real branch:
+GCC mengompilasi ini tanpa cabang sungguhan (`test` plus `setne`). Fungsi ini
+sengaja dimasukkan untuk menguji pemulihan kondisi berbasis `cmovcc` dan
+`setcc`, bukan percabangan biasa. Bentuk `-O2` dan `-O3`, di mana GCC memakai
+`cmovs` eksplisit, runtuh menjadi satu rantai ternary:
 
 ```cpp
 classify(long a1) {
@@ -696,10 +800,8 @@ classify(long a1) {
 }
 ```
 
-That is the `-O2`/`-O3` form, where GCC uses an explicit `cmovs` and
-the translator's `cmovcc` handling collapses the whole function into
-one ternary chain. At `-O1` GCC instead sets `eax = -1` up front and
-conditionally overwrites it, which recovers just as faithfully:
+Di `-O1`, GCC justru menyetel `eax = -1` di awal lalu menimpanya secara
+kondisional, dan itu juga terpulihkan dengan setia:
 
 ```cpp
 classify(long a1) {
@@ -713,103 +815,108 @@ classify(long a1) {
 }
 ```
 
-### Running it "for real"
+### Membandingkan dengan program aslinya
 
 ```
 $ ./zeta
 sum=12 fact=720 fib=55 total=15
 classify(-3)=-1
-$ python -m decompiler.main zeta      # decompile it and compare against tests/output/zeta_decompiled.txt
+$ python -m decompiler.main zeta   # bandingkan dengan tests/output/zeta_decompiled.txt
 ```
 
-`main`'s reconstruction shows every argument to every `add`/
-`factorial`/`fib`/`sum_array`/`classify` call matching the literals in
-the source, and every `std::cout <<` chain recognized down to the
-literal string being printed (recovered from `.rodata`), e.g.:
+Rekonstruksi `main` memperlihatkan setiap argumen ke setiap pemanggilan
+`add`, `factorial`, `fib`, `sum_array`, dan `classify` cocok dengan literal
+di kode sumbernya, dan setiap rantai `std::cout <<` dikenali sampai ke string
+literal yang dicetak (dipulihkan dari `.rodata`), contohnya:
 
 ```cpp
 auto t5 = std::operator<< <std::char_traits<char> >(&data_404040, "sum=");
 auto t6 = std::basic_ostream<char, std::char_traits<char> >::operator<<(t5, t1);
 ```
 
-## Known limitations
+### Uji ketahanan graph
 
-Documented honestly rather than hidden, since the assignment scores
-robustness:
+Selain output dekompilasi, call graph dan flow chart juga diuji secara
+menyeluruh: untuk kedelapan binary di `tests/samples/`, call graph dibangun
+dan flow chart dibuat untuk **setiap** fungsi, tanpa satu pun kegagalan.
+Pembuatan call graph memakan 6 sampai 30 milidetik per binary, dan flow chart
+paling berat selesai dalam 5 milidetik.
 
-- **No true SSA — phi nodes are approximated by shared variables.**
-  Multi-definition and loop-carried registers become plain locals that
-  every definition assigns to, which makes merges *correct* (C's
-  assignment semantics do the merging) but more verbose than a real
-  SSA-based decompiler: `r_rax`/`r_rdx` appear where a human would
-  have written one named variable, and no attempt is made to give
-  them meaningful names or to coalesce copies.
-- **No type inference.** Every stack slot defaults to a
-  width-appropriate integer type (`int`/`long`), SSE registers to
-  `double`, and call results to `auto`; there's no attempt to recover
-  `struct`/class layouts or STL container internals. Array indexing
-  (`a1[r_rax]`) is inferred from the addressing mode's scale, so an
-  element size the scale doesn't encode is rendered as explicit
-  pointer arithmetic instead.
-- **Nested loops sharing an exit structure into `goto`s.** A doubly
-  nested loop whose inner and outer exits interleave (see
-  `matrix_trace` in `tests/output/sigma_decompiled.txt`) is emitted
-  with labelled `goto`s rather than clean nesting. The operations and
-  data flow are all present and correct, but it reads like assembly
-  transliterated into C rather than like the original `for` loops.
-  A full interval-analysis structurer would fix this.
-- **Widening multiplies are not modelled.** GCC's
-  strength-reduced division/modulo by a constant uses the high half of
-  a 64-bit multiply (`imul` + `shr 0x20`); the high-half semantics are
-  not tracked, so `hash_str`'s `% 1000003u` shows up as the raw magic
-  number sequence rather than a modulo.
-- **Switch recovery matches one canonical shape.** Only GCC's
-  PIC-style `lea+movsxd+add+jmp` dispatch (the shape `-O1`/`-O2`
-  produce for a dense `switch`) is recognized; a sparse switch
-  lowered to `if`/`else if`, or a differently-shaped table, falls back
-  to the generic indirect-jump path (rendered honestly as a dead end
-  rather than guessed at).
-- **Vectorized (`-O3` auto-vectorization) packed SSE reductions** are
-  only partially modeled: `movdqa`/`movdqu`/`pxor` are handled,
-  `paddd`/`psubd` render as an explicit `simd_+`/`simd_-` notation
-  (not real C, but visibly correct about what data flows where), and
-  a few packed shuffle/shift instructions (`psrldq`, etc.) are left as
-  a visible `/* mnemonic operands (unhandled) */` comment rather than
-  silently dropped — see `sum_array` in
+## Batasan yang diketahui
+
+Bagian ini ditulis terbuka, bukan disembunyikan.
+
+- **Belum ada SSA sungguhan, phi node didekati dengan variabel bersama.**
+  Register multi-definisi dan yang dibawa lintas iterasi menjadi variabel
+  lokal biasa yang ditulis oleh semua definisinya. Merge-nya *benar* karena
+  semantik assignment C yang menanganinya, tapi hasilnya lebih bertele-tele
+  dibanding decompiler berbasis SSA: `r_rax` dan `r_rdx` muncul di tempat
+  manusia akan menulis satu variabel bernama, dan tidak ada usaha memberi
+  nama bermakna atau menggabungkan salinan.
+- **Tidak ada inferensi tipe.** Setiap slot stack jatuh ke tipe integer
+  sesuai lebarnya (`int` atau `long`), register SSE ke `double`, dan hasil
+  call ke `auto`. Tidak ada usaha memulihkan layout `struct`, `class`, atau
+  isi container STL. Indexing array (`a1[r_rax]`) disimpulkan dari scale mode
+  pengalamatan, jadi ukuran elemen yang tidak terwakili scale akan dirender
+  sebagai aritmetika pointer eksplisit.
+- **Loop bersarang yang berbagi struktur exit jatuh ke `goto`.** Loop
+  bersarang dua tingkat yang exit dalam dan luarnya saling menyilang (lihat
+  `matrix_trace` di `tests/output/sigma_decompiled.txt`) diemisikan dengan
+  `goto` berlabel, bukan bersarang rapi. Semua operasi dan aliran datanya ada
+  dan benar, tapi bacaannya lebih mirip assembly yang dialihbahasakan ke C
+  dibanding `for` aslinya. Structurer berbasis interval analysis akan
+  memperbaiki ini.
+- **Perkalian widening belum dimodelkan.** Pembagian dan modulo oleh
+  konstanta yang dioptimasi GCC memakai separuh atas hasil perkalian 64-bit
+  (`imul` plus `shr 0x20`). Semantik separuh atas itu belum dilacak, jadi
+  `% 1000003u` di `hash_str` muncul sebagai rangkaian angka ajaibnya, bukan
+  sebagai operasi modulo.
+- **Pemulihan switch hanya mencocokkan satu bentuk kanonik.** Hanya dispatch
+  gaya PIC milik GCC (`lea` + `movsxd` + `add` + `jmp`) yang dikenali. Switch
+  jarang yang diturunkan jadi rantai `if`/`else if`, atau tabel berbentuk
+  lain, jatuh ke jalur indirect jump generik dan dirender apa adanya sebagai
+  jalan buntu, bukan ditebak-tebak.
+- **Reduksi SSE packed hasil auto-vectorization `-O3` baru sebagian
+  dimodelkan.** `movdqa`, `movdqu`, dan `pxor` sudah ditangani. `paddd` dan
+  `psubd` dirender dengan notasi `simd_+` dan `simd_-`, yang bukan C
+  sungguhan tapi jujur menggambarkan data mana mengalir ke mana. Beberapa
+  instruksi shuffle dan shift packed (`psrldq` dan kawan-kawan) sengaja
+  ditinggalkan sebagai komentar `/* mnemonic operand (unhandled) */` supaya
+  terlihat, bukan dibuang diam-diam. Contohnya ada di `sum_array` pada
   `tests/output/zeta_o3_pie_decompiled.txt`.
-- **In-place patching only.** A patch that assembles to *more* bytes
-  than the instruction it replaces is rejected outright (see
-  [Live binary patching](#live-binary-patching-3-pts)) rather than
-  attempting any relocation/shifting.
-- **GUI graph layout** is a hand-written layered (Sugiyama-style)
-  layout with barycenter crossing reduction — good enough for the
-  binaries this tool targets, but not a full production layout engine:
-  there is no Brandes–Köpf coordinate assignment and no orthogonal
-  edge-overlap removal, so a very large binary's full call graph will
-  still look busy (use the minimap and the flow-chart mode).
+- **Patching hanya bersifat in-place.** Patch yang merakit jadi lebih banyak
+  byte dari instruksi yang digantikan langsung ditolak, tanpa mencoba
+  relokasi atau penggeseran.
+- **Layout graph di GUI** adalah layout berlapis gaya Sugiyama tulisan
+  sendiri dengan pengurangan persilangan barycenter. Cukup untuk ukuran
+  binary yang jadi target tool ini, tapi bukan mesin layout kelas produksi:
+  belum ada penempatan koordinat Brandes-Kopf dan belum ada penghilangan
+  tumpang tindih edge ortogonal. Jadi call graph penuh dari binary yang
+  sangat besar akan tetap terlihat padat. Manfaatkan minimap dan mode flow
+  chart untuk kasus itu.
 
-## Project layout
+## Struktur proyek
 
 ```
 decompiler/
   main.py                    entry point: `python -m decompiler.main [binary]`
   core/
-    elf_loader.py             ELF parsing (pyelftools), sections, symbols, PLT map, demangling
-    disassembler.py           Capstone wrapper (decode only)
-    regs.py                   x86-64 register family/size normalization, ABI tables
-    cfg.py                     leader-based basic-block CFG construction
-    callgraph.py                whole-binary call graph (networkx)
-    decompiler.py                 structuring + expression translation + switch recovery -> pseudo-C++
-    patcher.py                     Keystone-based live instruction patching
+    elf_loader.py            parsing ELF (pyelftools), section, simbol, peta PLT, demangling
+    disassembler.py          pembungkus Capstone (decode saja)
+    regs.py                  normalisasi keluarga dan ukuran register x86-64, tabel ABI
+    cfg.py                   pembentukan basic block CFG berbasis leader
+    callgraph.py             call graph seluruh binary (networkx)
+    decompiler.py            structuring, terjemahan ekspresi, pemulihan switch, keluaran pseudo-C++
+    patcher.py               patching instruksi secara langsung dengan Keystone
   gui/
-    main_window.py             function list/search, tabs, wiring between all views
-    code_view.py                 pseudo-C++ text view, click-to-navigate
-    disasm_view.py                disassembly table, click-to-navigate, patch context menu
-    callgraph_view.py              IDA-style graph view: call graph + basic-block flow chart
-    graph_layout.py                 layered graph layout + orthogonal edge routing (Qt-free)
-    patch_dialog.py                 live-patch input dialog
+    main_window.py           daftar dan pencarian fungsi, tab, perkabelan antar view
+    code_view.py             tampilan teks pseudo-C++, klik untuk navigasi
+    disasm_view.py           tabel disassembly, klik untuk navigasi, menu konteks patch
+    callgraph_view.py        tampilan graph ala IDA: call graph plus flow chart basic block
+    graph_layout.py          layout graph berlapis dan routing edge ortogonal (tanpa Qt)
+    patch_dialog.py          dialog input untuk live patching
 tests/
-  samples/                   zeta.cpp, theta.cpp, sigma.cpp + their compiled binaries
-  output/                    generated decompiled output for every sample/config (see above)
+  samples/                   zeta.cpp, theta.cpp, sigma.cpp beserta binary hasil kompilasinya
+  output/                    hasil dekompilasi untuk tiap sampel dan konfigurasi
 requirements.txt
 ```
