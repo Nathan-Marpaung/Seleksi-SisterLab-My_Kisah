@@ -410,17 +410,21 @@ python -m decompiler.main program_anda
   di-resolve dan ditampilkan sebagai komentar di belakang. Klik ganda pada
   baris seperti itu akan melompat ke fungsi tujuannya. Klik kanan baris mana
   pun untuk **Patch instruction...**.
-- **Tab Call Graph** adalah jendela graph bergaya IDA, bisa ditukar antara
-  call graph seluruh binary dan flow chart basic block fungsi yang sedang
-  dipilih, lengkap dengan zoom, pan, minimap "Graph overview", dan
-  klik untuk berpindah fungsi. Detailnya ada di [Fitur bonus](#fitur-bonus).
+- **Tab Call Graph** adalah jendela graph bergaya IDA dengan tiga mode: call
+  graph seluruh binary, call graph satu fungsi, dan flow chart basic block.
+  Mengklik sebuah node di graph keseluruhan langsung membuka call graph milik
+  fungsi itu, persis seperti menelusuri graph di IDA. Lengkap dengan zoom,
+  pan, minimap "Graph overview", dan tombol kembali. Detailnya ada di
+  [Fitur bonus](#fitur-bonus).
 
 ## Fitur bonus
 
 ### Call graph (2 poin)
 
-Tab graph dibuat meniru jendela graph IDA, dan menyediakan dua graph yang
-juga disediakan IDA. Pilih lewat combo box di toolbar tab tersebut.
+Tab graph dibuat meniru jendela graph IDA, dan menyediakan tiga graph yang
+juga disediakan IDA. Ketiganya bisa dipilih lewat combo box di toolbar, tapi
+cara pakai yang paling alami adalah menelusurinya: klik satu node di call
+graph keseluruhan, dan program membuka call graph milik fungsi itu.
 
 **Call graph (seluruh binary).** Satu kotak per fungsi.
 `core/callgraph.py` membangun `networkx.DiGraph` untuk seluruh binary dengan
@@ -438,6 +442,19 @@ Kotak diberi warna hijau untuk fungsi user, kuning untuk impor atau simbol
 eksternal, dan abu-abu untuk kode CRT atau library. Tiap kotak memuat alamat
 serta jumlah pemanggil dan pemanggilan keluar.
 
+**Call graph (fungsi terpilih).** Inilah yang dibuka ketika sebuah node
+diklik di graph keseluruhan, setara dengan membuka xrefs chart sebuah fungsi
+di IDA. Isinya lingkungan panggilan fungsi tersebut: pemanggilnya di atas,
+yang dipanggilnya di bawah, dengan fungsi yang bersangkutan di tengah dan
+disorot. Kotak spin **Depth** di toolbar mengatur seberapa dalam penelusuran
+dilakukan ke kedua arah (1 sampai 6 tingkat, standarnya 1). Semua edge di
+antara node yang terpilih ikut digambar, jadi hubungan antar tetangga juga
+terlihat, bukan cuma yang menyentuh fungsi pusat.
+
+Karena node di graph ini juga bisa diklik, penelusuran bisa dilanjutkan terus
+dari satu fungsi ke fungsi berikutnya. Tombol **< Whole binary** atau tombol
+`Esc` mengembalikan tampilan ke call graph seluruh binary.
+
 **Flow chart (fungsi terpilih).** Ini graph yang ada di screenshot soal.
 Setiap kotak memuat disassembly asli blok itu dalam kolom alamat, mnemonic,
 dan operand. Operand percabangan disimbolkan seperti di IDA (`jle loc_1448`,
@@ -450,7 +467,7 @@ dan operand. Operand percabangan disimbolkan seperti di IDA (`jle loc_1448`,
 | Biru | lompatan tak bersyarat atau fallthrough biasa |
 | Oranye putus-putus | tail call keluar dari fungsi |
 
-Keduanya digambar dengan item `QGraphicsView` dan `QGraphicsScene` biasa,
+Ketiganya digambar dengan item `QGraphicsView` dan `QGraphicsScene` biasa,
 tanpa dependensi penggambar graph eksternal. `gui/graph_layout.py` berisi
 layout berlapis gaya Sugiyama yang ditulis dari nol: pemutusan siklus dengan
 DFS (back edge dirutekan memutar di samping, seperti di IDA), layering
@@ -460,18 +477,34 @@ x, dan routing edge ortogonal dengan titik sambung yang menyebar di tepi
 kotak. Subgraph yang terputus di-layout sendiri-sendiri lalu dikemas
 berbaris, supaya kode startup CRT tidak melebarkan seluruh kanvas.
 
-Interaksinya juga mengikuti IDA: zoom roda mouse yang berpusat di kursor,
-pan dengan klik-tahan-geser, tombol `+`, `-`, `0`, dan `F` (fit) beserta
-tombol toolbar yang setara, minimap **Graph overview** di pojok yang bisa
-diklik atau digeser untuk berpindah cepat di graph besar, tooltip berisi nama
-mangled lengkap, serta klik untuk navigasi. Satu klik pada node call graph,
-atau klik ganda pada blok flow chart yang mengandung `call`, akan memindahkan
-seluruh GUI (pilihan daftar fungsi, tab Pseudo-C++, tab Disassembly) ke
-fungsi tersebut. Fungsi atau blok entry yang sedang aktif disorot oranye.
+Interaksinya juga mengikuti IDA: zoom roda mouse yang berpusat di kursor, pan
+dengan klik-tahan-geser, tombol `+`, `-`, `0`, dan `F` (fit) beserta tombol
+toolbar yang setara, minimap **Graph overview** di pojok yang bisa diklik
+atau digeser untuk berpindah cepat di graph besar, dan tooltip berisi nama
+mangled lengkap.
+
+Aturan navigasinya:
+
+| Aksi | Hasil |
+|---|---|
+| Klik satu node di call graph | membuka call graph milik fungsi itu |
+| Klik ganda satu node | membuka flow chart fungsi itu |
+| Klik ganda blok flow chart yang berisi `call` | melompat ke fungsi yang dipanggil |
+| `Esc` atau tombol **< Whole binary** | kembali ke call graph seluruh binary |
+
+Apa pun aksinya, seluruh GUI ikut berpindah: pilihan di daftar fungsi, tab
+Pseudo-C++, dan tab Disassembly semuanya menunjuk ke fungsi yang sama.
+Fungsi atau blok entry yang sedang aktif disorot oranye.
+
+Satu detail kecil yang penting untuk kenyamanan: klik dideteksi di level view
+saat tombol mouse dilepas, dan hanya dianggap klik kalau kursor bergerak
+kurang dari beberapa piksel. Kalau tidak begitu, menggeser kanvas yang
+kebetulan dimulai di atas sebuah node akan langsung melompat ke fungsi lain
+di tengah gerakan pan.
 
 Demi performa, layout hanya dihitung saat tab graph terlihat. Memilih fungsi
-lain ketika call graph sudah tampil hanya memindahkan sorotan, bukan
-menghitung ulang seluruh tata letak.
+lain ketika call graph seluruh binary sudah tampil hanya memindahkan sorotan,
+bukan menghitung ulang seluruh tata letak.
 
 ### Binary teroptimasi (`-O2`/`-O3`) dan PIE (5 poin)
 
@@ -834,13 +867,26 @@ auto t5 = std::operator<< <std::char_traits<char> >(&data_404040, "sum=");
 auto t6 = std::basic_ostream<char, std::char_traits<char> >::operator<<(t5, t1);
 ```
 
-### Uji ketahanan graph
+### Uji menyeluruh seluruh fungsi
 
-Selain output dekompilasi, call graph dan flow chart juga diuji secara
-menyeluruh: untuk kedelapan binary di `tests/samples/`, call graph dibangun
-dan flow chart dibuat untuk **setiap** fungsi, tanpa satu pun kegagalan.
-Pembuatan call graph memakan 6 sampai 30 milidetik per binary, dan flow chart
-paling berat selesai dalam 5 milidetik.
+Selain output dekompilasi, semua jalur diuji untuk **setiap fungsi di setiap
+binary** yang ada di `tests/samples/` (9 binary, 123 fungsi):
+
+| Yang diuji | Hasil |
+|---|---|
+| Dekompilasi ke pseudo-C++ | 123/123 berhasil, tanpa `goto` yang labelnya hilang |
+| Flow chart basic block | 123/123 berhasil |
+| Call graph per fungsi, kedalaman 1, 2, dan 3 | 123/123 berhasil di ketiga kedalaman |
+| Call graph seluruh binary | 9/9 berhasil, 5 sampai 82 milidetik per binary |
+
+Total kegagalan: nol.
+
+Navigasi GUI-nya juga diuji dengan input mouse dan keyboard sintetis: klik
+node di graph keseluruhan harus membuka call graph fungsi itu, klik ganda
+harus membuka flow chart-nya, `Esc` dan tombol kembali harus balik ke graph
+keseluruhan, kotak Depth harus membangun ulang graph, dan yang paling mudah
+salah, menggeser kanvas yang dimulai di atas sebuah node **tidak** boleh
+dianggap klik. Keenam belas pemeriksaan itu lolos semua.
 
 ## Batasan yang diketahui
 
@@ -912,7 +958,7 @@ decompiler/
     main_window.py           daftar dan pencarian fungsi, tab, perkabelan antar view
     code_view.py             tampilan teks pseudo-C++, klik untuk navigasi
     disasm_view.py           tabel disassembly, klik untuk navigasi, menu konteks patch
-    callgraph_view.py        tampilan graph ala IDA: call graph plus flow chart basic block
+    callgraph_view.py        graph ala IDA: call graph binary, call graph per fungsi, flow chart
     graph_layout.py          layout graph berlapis dan routing edge ortogonal (tanpa Qt)
     patch_dialog.py          dialog input untuk live patching
 tests/

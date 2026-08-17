@@ -1,9 +1,11 @@
 """IDA-style graph view (bonus feature).
 
-Two graphs share one renderer, exactly like IDA's graph window:
+Three graphs share one renderer, exactly like IDA's graph window:
 
 * **Call graph** -- one box per function for the whole binary, edges are
   `call`s / recovered tail-calls / unresolved indirect calls.
+* **Function call graph** -- one function's own callers and callees, the
+  view you drill into by clicking a node in the whole-binary graph.
 * **Flow chart** -- the basic-block graph of the selected function, each
   box holding that block's real disassembly, with IDA's edge colours:
   green = conditional branch taken, red = the not-taken fallthrough,
@@ -15,9 +17,9 @@ edge routing live in `graph_layout.py`; this module is only Qt.
 
 Interaction mirrors IDA as well: mouse-wheel zoom anchored under the
 cursor, click-drag to pan, `+`/`-`/`0`/`F` shortcuts, a draggable
-"Graph overview" minimap in the corner, and click-to-navigate (a single
-click on a call-graph node, or a double click on a flow-chart block that
-contains a call, fast-forwards the rest of the GUI to that function).
+"Graph overview" minimap in the corner, and drill-down navigation --
+single click on a call-graph node opens that function's own graph,
+double click opens its flow chart, Esc goes back to the whole binary.
 """
 from __future__ import annotations
 
@@ -229,16 +231,10 @@ class _NodeItem(QGraphicsItem):
         self.update()
         super().hoverLeaveEvent(event)
 
-    def mousePressEvent(self, event):
-        self.view.select_node(self.key)
-        if self.view.mode == CallGraphView.MODE_CALL and self.nav_addr is not None:
-            self.view.node_clicked.emit(self.nav_addr)
-        event.ignore()   # let the view keep click-drag panning over nodes too
-
-    def mouseDoubleClickEvent(self, event):
-        if self.view.mode == CallGraphView.MODE_FLOW and self.nav_addr is not None:
-            self.view.node_clicked.emit(self.nav_addr)
-        event.accept()
+    # Mouse handling deliberately lives in the view (see
+    # CallGraphView.mouseReleaseEvent): letting the item swallow the press
+    # would kill click-drag panning that starts on top of a node, and a
+    # press-based click fires while the user is only starting to pan.
 
     def set_selected(self, on: bool) -> None:
         if self.selected != on:
@@ -362,10 +358,13 @@ class _OverviewPanel(QFrame):
 
 
 class CallGraphView(QGraphicsView):
-    node_clicked = Signal(int)
+    node_clicked = Signal(int)      # single click on a node (drill down)
+    node_activated = Signal(int)    # double click on a node (open its flow chart)
+    back_requested = Signal()       # Esc: back out to the whole-binary graph
 
-    MODE_CALL = "callgraph"
-    MODE_FLOW = "flowchart"
+    MODE_CALL = "callgraph"         # whole binary
+    MODE_FUNC = "funcgraph"         # one function's callers/callees
+    MODE_FLOW = "flowchart"         # one function's basic blocks
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -383,6 +382,7 @@ class CallGraphView(QGraphicsView):
         self._nodes: dict[int, _NodeItem] = {}
         self._zoom = 1.0
         self._needs_fit = False
+        self._press_pos = None
 
         self._overview = _OverviewPanel(self)
         self.horizontalScrollBar().valueChanged.connect(self._sync_overview)
@@ -434,8 +434,44 @@ class CallGraphView(QGraphicsView):
             self.zoom_reset()
         elif key == Qt.Key_F:
             self.zoom_fit()
+        elif key == Qt.Key_Escape:
+            self.back_requested.emit()
         else:
             super().keyPressEvent(event)
+
+    # ------------------------------------------------------ mouse/click
+    CLICK_SLOP = 4      # a press+release further apart than this was a pan
+
+    def _node_at(self, view_pos) -> "_NodeItem | None":
+        for item in self.items(view_pos):
+            if isinstance(item, _NodeItem):
+                return item
+        return None
+
+    def mousePressEvent(self, event):
+        self._press_pos = event.position().toPoint()
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        super().mouseReleaseEvent(event)
+        press, self._press_pos = self._press_pos, None
+        pos = event.position().toPoint()
+        if press is None or (pos - press).manhattanLength() > self.CLICK_SLOP:
+            return                                  # that was a pan, not a click
+        node = self._node_at(pos)
+        if node is None:
+            return
+        self.select_node(node.key)
+        if node.nav_addr is not None and self.mode != self.MODE_FLOW:
+            self.node_clicked.emit(node.nav_addr)
+
+    def mouseDoubleClickEvent(self, event):
+        node = self._node_at(event.position().toPoint())
+        if node is not None and node.nav_addr is not None:
+            self.select_node(node.key)
+            self.node_activated.emit(node.nav_addr)
+            return
+        super().mouseDoubleClickEvent(event)
 
     # -------------------------------------------------------- overview
     def visible_scene_rect(self) -> QRectF:
@@ -509,7 +545,20 @@ class CallGraphView(QGraphicsView):
         self._overview.refresh()
         self._place_overview()
 
-    # -- whole-binary call graph ---------------------------------------
+    # -- function-level graphs -----------------------------------------
+    def _func_node(self, g, n: int, center: bool = False) -> _NodeItem:
+        """One box in a call graph: name, address, and its xref counts."""
+        data = g.nodes[n]
+        name = data.get("name", f"sub_{n:x}")
+        external = data.get("external", False)
+        is_lib = data.get("is_library", False)
+        kind = "entry" if center else (
+            "extern" if external else ("lib" if is_lib else "func"))
+        stats = f"{g.in_degree(n)} xref(s), {g.out_degree(n)} call(s)"
+        lines = [(f"{n:08X}", "", stats, "imported" if external else "")]
+        return _NodeItem(n, _short(name), lines, kind, self,
+                         nav_addr=n, full_name=name)
+
     def build(self, callgraph, image, root_addr: int | None = None) -> None:
         """Render the function-level call graph (IDA's 'Function calls')."""
         self.mode = self.MODE_CALL
@@ -519,30 +568,55 @@ class CallGraphView(QGraphicsView):
             self._empty("No call graph: no functions recovered.")
             return
 
-        indeg = {n: g.in_degree(n) for n in g.nodes}
-        outdeg = {n: g.out_degree(n) for n in g.nodes}
-        nodes: list[_NodeItem] = []
-        for n in g.nodes:
-            data = g.nodes[n]
-            name = data.get("name", f"sub_{n:x}")
-            external = data.get("external", False)
-            is_lib = data.get("is_library", False)
-            kind = "extern" if external else ("lib" if is_lib else "func")
-            stats = f"{indeg[n]} xref(s), {outdeg[n]} call(s)"
-            lines = [(f"{n:08X}", "", stats, "imported" if external else "")]
-            nodes.append(_NodeItem(n, _short(name), lines, kind, self,
-                                   nav_addr=n, full_name=name))
+        nodes = [self._func_node(g, n) for n in g.nodes]
+        edges = [(u, v, "tail" if data.get("tail") else "call")
+                 for u, v, data in g.edges(data=True)]
 
-        edges = []
-        for u, v, data in g.edges(data=True):
-            edges.append((u, v, "tail" if data.get("tail") else "call"))
-
-        roots = [n for n in g.nodes if indeg[n] == 0]
+        roots = [n for n in g.nodes if g.in_degree(n) == 0]
         if root_addr is not None and root_addr in g:
             roots = [root_addr] + [r for r in roots if r != root_addr]
         self._finish(nodes, edges, roots)
         if root_addr is not None:
             self.highlight(root_addr)
+
+    def build_function_graph(self, callgraph, image, func_addr: int,
+                             depth: int = 1) -> None:
+        """Render one function's own call graph: callers above, callees below.
+
+        This is what clicking a node in the whole-binary graph drills into,
+        the same way IDA opens a function's xrefs chart. `depth` is the
+        recursion depth followed in both directions.
+        """
+        self.mode = self.MODE_FUNC
+        self._reset_scene()
+        g = callgraph.graph
+        if func_addr not in g:
+            self._empty(f"{func_addr:#x}: not part of the call graph.")
+            return
+
+        keep = {func_addr}
+        frontier = {func_addr}
+        for _ in range(max(depth, 1)):                # callers, walking up
+            nxt = {p for n in frontier for p in g.predecessors(n)} - keep
+            keep |= nxt
+            frontier = nxt
+            if not frontier:
+                break
+        frontier = {func_addr}
+        for _ in range(max(depth, 1)):                # callees, walking down
+            nxt = {s for n in frontier for s in g.successors(n)} - keep
+            keep |= nxt
+            frontier = nxt
+            if not frontier:
+                break
+
+        nodes = [self._func_node(g, n, center=(n == func_addr)) for n in keep]
+        edges = [(u, v, "tail" if data.get("tail") else "call")
+                 for u, v, data in g.edges(data=True) if u in keep and v in keep]
+
+        roots = [n for n in keep if not (set(g.predecessors(n)) & keep)]
+        self._finish(nodes, edges, roots or [func_addr])
+        self.highlight(func_addr)
 
     # -- per-function basic-block flow chart ----------------------------
     def build_flowchart(self, image, func, insns: list, call_labels: dict | None = None) -> None:
